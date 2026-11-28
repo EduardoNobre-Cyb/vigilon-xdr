@@ -62,8 +62,10 @@ function fetchAgentStatus() {
     });
 }
 
-fetchAgentStatus();
-setInterval(fetchAgentStatus, 5000);
+if(!window.IS_TENANT) {
+  fetchAgentStatus();
+  setInterval(fetchAgentStatus, 5000);
+}
 
 async function agentAction(agentId, action) {
     event.target.disabled = true;
@@ -90,7 +92,7 @@ async function agentAction(agentId, action) {
 
 async function fetchPendingModelsForAgent(agentId) {
   try {
-    const response = await fetch(
+    const response = await authFetch(
       `/api/models?agent_id=${agentId}&status=pending`,
     );
     const data = await response.json();
@@ -116,7 +118,7 @@ async function fetchPendingModelsForAgent(agentId) {
     const pendingModel = pendingModels[0];
 
     // Fetch active model for modal comparison
-    const activeResponse = await fetch(
+    const activeResponse = await authFetch(
       `/api/models?agent_id=${agentId}&status=active`,
     );
     const activeData = await activeResponse.json();
@@ -211,9 +213,9 @@ function showModelComparisonModal(agentId, pendingModelId, activeModelId) {
 
   // Fetch and populate comparison table
   Promise.all([
-    fetch(`/api/models/${pendingModelId}`).then((r) => r.json()),
+    authFetch(`/api/models/${pendingModelId}`).then((r) => r.json()),
     activeModelId
-      ? fetch(`/api/models/${activeModelId}`).then((r) => r.json())
+      ? authFetch(`/api/models/${activeModelId}`).then((r) => r.json())
       : Promise.resolve({ model: null }),
   ])
     .then(([pendingData, activeData]) => {
@@ -301,11 +303,9 @@ async function approveModel(modelId, agentId) {
   if (!confirm("Approve this model?")) return;
 
   try {
-    const response = await fetch(`/api/models/${modelId}/approve`, {
+    const response = await authFetch(`/api/models/${modelId}/approve`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        analyst_id: getCurrentAnalystId(),
         notes: "Approved via dashboard",
       }),
     });
@@ -405,12 +405,9 @@ function closeDeploymentConfirmation(agentId) {
 
 async function deployModelNow(modelId, agentId) {
   try {
-    const response = await fetch(`/api/models/${modelId}/deploy`, {
+    const response = await authFetch(`/api/models/${modelId}/deploy`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        analyst_id: getCurrentAnalystId(),
-      }),
+      body: JSON.stringify({}),
     });
 
     const data = await response.json();
@@ -486,11 +483,9 @@ async function rejectModel(modelId, agentId) {
   if (!confirm("Reject this model?")) return;
 
   try {
-    const response = await fetch(`/api/models/${modelId}/reject`, {
+    const response = await authFetch(`/api/models/${modelId}/reject`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        analyst_id: getCurrentAnalystId(),
         reason: "Rejected via dashboard",
       }),
     });
@@ -623,8 +618,8 @@ function updateEDRAgentCards(data) {
   const windowsHTML = windowsAgents.map(agent => `
     <li class="${agent.is_online ? "online" : ""}">
       <span>
-        <strong>${agent.hostname}</strong><br>
-        <small>${agent.agent_id.substring(0, 8)}</small>
+        <strong>${escapeHTML(agent.hostname)}</strong><br>
+        <small>${escapeHTML(agent.agent_id.substring(0, 8))}${agent.owner && !window.IS_TENANT ? " · " + escapeHTML(agent.owner) : ""}</small>
         </span>
         <span class="agent-status">
           ${agent.is_online ? "🟢 Online" : "🔴 Offline"}
@@ -644,8 +639,8 @@ function updateEDRAgentCards(data) {
   const linuxHTML = linuxAgents.map(agent => `
     <li class="${agent.is_online ? "online" : ""}">
       <span>
-        <strong>${agent.hostname}</strong><br>
-        <small>${agent.agent_id.substring(0, 8)}</small>
+        <strong>${escapeHTML(agent.hostname)}</strong><br>
+        <small>${escapeHTML(agent.agent_id.substring(0, 8))}${agent.owner && !window.IS_TENANT ? " · " + escapeHTML(agent.owner) : ""}</small>
       </span>
       <span class="agent-status">
         ${agent.is_online ? "🟢 Online" : "🔴 Offline"}

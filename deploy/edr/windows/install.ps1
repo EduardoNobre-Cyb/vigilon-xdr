@@ -2,9 +2,19 @@ param(
     [string]$SourceDir = (Resolve-Path "$PSScriptRoot\..\..\..").Path,
     [string]$BackendUrl = "http://192.168.56.1:5000",
     [string]$Python = "",
-    [string]$SysmonDir = "C:\Sysmon"
+    [string]$SysmonDir = "C:\Sysmon",
+    [string]$ApiKeyFile = ""
 )
 $ErrorActionPreference = "Stop"
+
+# The desktop installer passes the key in a file, never on the command line
+# (Sysmon logs every command line, so the key would end up in telemetry).
+$ApiKey = ""
+if ($ApiKeyFile) {
+    if (-not (Test-Path $ApiKeyFile)) { throw "Can't read the API key file $ApiKeyFile" }
+    $ApiKey = (Get-Content -Raw -Path $ApiKeyFile).Trim()
+    if (-not $ApiKey.StartsWith("vxdr_")) { throw "The API key file doesn't contain a vxdr_ key." }
+}
 
 $VigilonSysmonConfig = "$PSScriptRoot\sysmonconfig-vigilon.xml"
 if (-not (Test-Path $VigilonSysmonConfig)) {
@@ -29,7 +39,19 @@ if (-not (Test-Path "$ModelSource\process_model.pkl")) {
     throw "Can't find the Windows models in $SourceDir\data\models\EDR\windows. Train them first"
 }
 if (-not $Python) {
-    $Python = (Get-Command python -ErrorAction Stop).Source
+    $found = Get-Command python -ErrorAction SilentlyContinue
+    if ($found -and $found.Source -notlike "*\WindowsApps\*") {
+        $Python = $found.Source
+    } else {
+        $Python = "C:\Program Files\Python312\python.exe"
+        if (-not (Test-Path $Python)) {
+            Write-Host "Python not found. Installing Python 3.12 for all users with winget..."
+            winget install --exact --id Python.Python.3.12 --scope machine --silent --accept-package-agreements --accept-source-agreements
+            if (-not (Test-Path $Python)) {
+                throw "Python install failed. Install Python 3.12 from python.org (tick 'Install for all users') and run this again."
+            }
+        }
+    }
 }
 if ($Python -like "*\WindowsApps\*") {
     throw "$Python is the Microsoft Store shortcut, which SYSTEM can't run. Install Python from python.org, or pass -Python C:\path\to\python.exe"
@@ -73,7 +95,11 @@ $ErrorActionPreference = "Continue"
 $importsOk = ($LASTEXITCODE -eq 0)
 $ErrorActionPreference = "Stop"
 if (-not $importsOk) {
-    throw "Some agent packages are missing. From an Administrator prompt run `"$Python`" -m pip install -r `"$SourceDir\requirements-windows.txt`" (no --user)"
+    Write-Host "Installing the sensor's Python packages (this can take a few minutes)..."
+    & $Python -m pip install --quiet -r "$SourceDir\requirements-windows.txt"
+    if ($LASTEXITCODE -ne 0) {
+        throw "pip install failed. From an Administrator prompt run `"$Python`" -m pip install -r `"$SourceDir\requirements-windows.txt`" (no --user)"
+    }
 }
 
 New-Item -ItemType Directory -Force -Path $InstallDir, $LogDir | Out-Null
@@ -90,13 +116,33 @@ BACKEND_URL=$BackendUrl
 PROCESS_COLLECTOR=sysmon
 EDR_MODEL_DIR=$InstallDir\data\models\EDR\windows
 AUTO_RESPONSE_MODE=dry_run
-EDR_API_KEY=
+EDR_API_KEY=$ApiKey
 "@
     Set-Content -Path $EnvFile -Value $settings -Encoding ASCII
     Write-Host "Created $EnvFile"
 } else {
     Write-Host "Keeping your existing $EnvFile"
+    # A re-install with a new key or URL updates just those lines.
+    $lines = @(Get-Content -Path $EnvFile)
+    if ($ApiKey) {
+        if ($lines -match '^EDR_API_KEY=') {
+            $lines = $lines -replace '^EDR_API_KEY=.*', "EDR_API_KEY=$ApiKey"
+        } else {
+            $lines += "EDR_API_KEY=$ApiKey"
+        }
+        Write-Host "Updated EDR_API_KEY"
+    }
+    if ($PSBoundParameters.ContainsKey("BackendUrl")) {
+        $lines = $lines -replace '^BACKEND_URL=.*', "BACKEND_URL=$BackendUrl"
+        Write-Host "Updated BACKEND_URL"
+    }
+    Set-Content -Path $EnvFile -Value $lines -Encoding ASCII
 }
+
+# agent.env holds the API key. ProgramData is readable by every user by default,
+# so cut inheritance and allow only SYSTEM (the agent) and Administrators.
+icacls "$EnvFile" /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Warning "Couldn't lock down permissions on $EnvFile" }
 
 $launcher = @"
 # Written by install.ps1. Settings live in $EnvFile

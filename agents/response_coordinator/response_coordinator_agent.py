@@ -38,16 +38,6 @@ class EmailNotificationSystem:
     """Handles email notifications to security analysts"""
 
     def __init__(self):
-        """
-        Initialize email system with SMTP config
-
-        Args:
-            smtp_server: SMTP server hostname (default: Outlook)
-            smtp_port: SMTP port (587 for TLS, 465 for SSL)
-            username: Email account username
-            password: Email account password or app password
-            use_tls: Whether to use TLS encryption
-        """
         self.smtp_server = os.getenv("SMTP_SERVER", "smtp.gmail.com")
         self.smtp_port = os.getenv("SMTP_PORT", 587)
         self.username = os.getenv("SMTP_USERNAME")
@@ -67,22 +57,6 @@ class EmailNotificationSystem:
         hunting_results: Dict,
         template_type: str = "alert",
     ) -> List[Dict]:
-        """
-        Send threat alert email to analysts.
-
-        In demo mode (self.demo_recipient is set), all emails are actually sent
-        to the demo_recipient address, but results are logged under each analyst's
-        email so verbose output shows the full team was "notified".
-
-        Args:
-            analyst_emails: List of analyst email addresses
-            threat_data: Threat classification data
-            hunting_results: Results from Vigilon Sentinel threat hunting
-            template_type: Email template type (alert, escalation, summary)
-
-        Returns:
-            List of delivery results for each email
-        """
         results = []
 
         # Generate email content based on template
@@ -871,7 +845,7 @@ class ResponseCoordinatorAgent:
             threat_severity_level = severity_levels.get(severity, 3)
 
             # Get analysts who should receive notifications for this severity
-            query = session.query(Analyst).filter(Analyst.active == True)
+            query = session.query(Analyst).filter(Analyst.active == True, Analyst.role != "user")
 
             # Filter by notification threshold
             if severity == "Critical":
@@ -1201,7 +1175,7 @@ class ResponseCoordinatorAgent:
 class AnalystManager:
     """Manages security analyst team and notification preferences."""
 
-    VALID_ROLES = {"analyst", "senior_analyst", "manager", "admin"}
+    VALID_ROLES = {"analyst", "senior_analyst", "manager", "admin", "user"}
     VALID_NOTIFICATION_THRESHOLDS = {"low", "medium", "high", "critical"}
 
     def _normalize_role(self, role: str) -> str:
@@ -1216,6 +1190,7 @@ class AnalystManager:
         email: str,
         role: str = "analyst",
         notification_threshold: str = "medium",
+        contact_email: str = None,
     ) -> Dict:
         """add new analyst to the team"""
         session = get_session()
@@ -1233,7 +1208,7 @@ class AnalystManager:
             if normalized_role not in self.VALID_ROLES:
                 return {
                     "success": False,
-                    "message": f"Invalid role '{role}'. Allowed values: analyst, senior_analyst, manager, admin.",
+                    "message": f"Invalid role '{role}'. Allowed values: analyst, senior_analyst, manager, admin, user.",
                     "analyst_id": None,
                 }
 
@@ -1251,6 +1226,7 @@ class AnalystManager:
             analyst = Analyst(
                 name=name,
                 email=email,
+                contact_email=contact_email,
                 role=normalized_role,
                 notification_threshold=normalized_threshold,
                 active=True,
@@ -1323,7 +1299,7 @@ class AnalystManager:
                 if normalized_role not in self.VALID_ROLES:
                     return {
                         "success": False,
-                        "message": f"Invalid role '{kwargs.get('role')}'. Allowed values: analyst, senior_analyst, manager, admin.",
+                        "message": f"Invalid role '{kwargs.get('role')}'. Allowed values: analyst, senior_analyst, manager, admin, user.",
                     }
                 kwargs["role"] = normalized_role
 

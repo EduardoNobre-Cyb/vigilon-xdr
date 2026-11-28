@@ -1,0 +1,32 @@
+param(
+    [string]$Python = "python"
+)
+$ErrorActionPreference = "Stop"
+$Root = (Resolve-Path "$PSScriptRoot\..").Path
+Set-Location $Root
+$Stage = "$Root\installer\payload"
+
+Write-Host "Staging payload in $Stage"
+if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
+if (Test-Path "$Root\installer\build") { Remove-Item -Recurse -Force "$Root\installer\build" }
+New-Item -ItemType Directory -Force -Path "$Stage\agents\endpoint_agent", "$Stage\data\models\EDR", "$Stage\deploy\edr" | Out-Null
+
+Copy-Item agents\__init__.py, agents\feature_extractor.py, agents\static_feature_extractor.py "$Stage\agents\"
+Copy-Item agents\endpoint_agent\windows_agent.py, agents\endpoint_agent\windows_event_collector.py "$Stage\agents\endpoint_agent\"
+Copy-Item -Recurse data\models\EDR\windows "$Stage\data\models\EDR\windows"
+Copy-Item -Recurse deploy\edr\windows "$Stage\deploy\edr\windows"
+Copy-Item requirements-windows.txt "$Stage\"
+Get-ChildItem -Path $Stage -Recurse -Include *.bak, __pycache__ | Remove-Item -Recurse -Force
+
+& $Python -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --uac-admin `
+    --name VigilonSensorInstaller `
+    --add-data "$Stage;payload" `
+    --distpath "$Root\installer\dist" `
+    --workpath "$Root\installer\build" `
+    --specpath "$Root\installer\build" `
+    "$Root\installer\vigilon_installer.py"
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with code $LASTEXITCODE" }
+
+Write-Host ""
+Write-Host "Built: $Root\installer\dist\VigilonSensorInstaller.exe"
+Get-Item "$Root\installer\dist\VigilonSensorInstaller.exe" | Select-Object Name, Length

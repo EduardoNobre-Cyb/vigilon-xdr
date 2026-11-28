@@ -29,10 +29,22 @@ function loadSensorList() {
                 const osIcon = agent.os_type === "windows" ? "windows" : "linux";
                 const activeClass = agent.agent_id === selectedSensorId ? " active" : "";
 
+                // Key label ("Amy's Laptop") as the title, hostname underneath.
+                // Sensors without a per-user key have no label, so they keep the hostname.
+                const title = agent.label || agent.hostname;
+                const host = agent.label ? agent.hostname : "";
                 return `
-                    <div class="sensor-item${activeClass}" onclick="selectSensor('${agent.agent_id}', '${agent.hostname}', '${agent.os_type}')">
+                    <div class="sensor-item${activeClass}"
+                         data-agent-id="${escapeHTML(agent.agent_id)}"
+                         data-title="${escapeHTML(title)}"
+                         data-host="${escapeHTML(host)}"
+                         data-os="${escapeHTML(agent.os_type)}"
+                         data-owner="${escapeHTML(agent.owner || "")}">
                         <span class="sensor-os-icon" data-icon="${osIcon}"></span>
-                        <span class="sensor-name">${agent.hostname}</span>
+                        <span class="sensor-name">
+                            ${escapeHTML(title)}
+                            ${host ? `<small class="sensor-host">${escapeHTML(host)}</small>` : ""}
+                        </span>
                         <span class="sensor-status-dot ${isOnline ? 'online' : 'offline'}"></span>
                     </div>
                 `;
@@ -42,23 +54,32 @@ function loadSensorList() {
                 const svg = window.ICONS[el.dataset.icon];
                 if (svg) el.innerHTML = svg;
             });
+            container.querySelectorAll('.sensor-item').forEach(el => {
+                el.addEventListener('click', () => selectSensor(el));
+            });
         })
         .catch(() => {
             document.getElementById("sensor-list-container").innerHTML = '<p class="no-data">Could not load sensors</p>';
         });
 }
 
-function selectSensor(agentId, hostname, osType) {
+function selectSensor(item) {
+    const agentId = item.dataset.agentId;
     selectedSensorId = agentId;
 
     document.querySelectorAll('.sensor-item').forEach(el => el.classList.remove('active'));
-    event.currentTarget.classList.add('active');
+    item.classList.add('active');
 
     const header = document.getElementById("sensor-feed-header");
     header.style.display = "flex";
-    document.getElementById("sensor-feed-hostname").textContent = hostname;
-    const shortId = agentId.substring(0, 8);
-    document.getElementById("sensor-feed-os").textContent =  "· " + osType + " · " + shortId;
+    document.getElementById("sensor-feed-hostname").textContent = item.dataset.title;
+
+    // "· en-wvmdev01 · windows · 96efdac8 · Amy Byrne" (owner only for staff)
+    const parts = [];
+    if (item.dataset.host) parts.push(item.dataset.host);
+    parts.push(item.dataset.os, agentId.substring(0, 8));
+    if (!window.IS_TENANT && item.dataset.owner) parts.push(item.dataset.owner);
+    document.getElementById("sensor-feed-os").textContent = "· " + parts.join(" · ");
 
     loadSensorTelemetry(agentId);
 

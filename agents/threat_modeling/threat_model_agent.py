@@ -283,14 +283,26 @@ class ThreatModelAgent:
             self.mitre_data = MitreAttackData("data/mitre/enterprise-attack.json")
         else:
             self.mitre_data = None
-
-        neo4j_uri = os.getenv("NEO4J_URI", "bolt://localhost:7687")
-        neo4j_username = os.getenv("NEO4J_USERNAME", "neo4j")
-        neo4j_password = os.getenv("NEO4J_PASSWORD", "neo4j")
-        self.neo4j_driver = GraphDatabase.driver(
-            neo4j_uri,
-            auth=(neo4j_username, neo4j_password),
-        )
+        self.neo4j_driver = None
+        if os.getenv("NEO4J_ENABLED", "false").lower() in {"1", "true", "yes"}:
+            neo4j_uri = os.getenv("NEO4J_URI", "bolt://localhost:7687")
+            neo4j_username = os.getenv("NEO4J_USERNAME", "neo4j")
+            neo4j_password = os.getenv("NEO4J_PASSWORD", "neo4j")
+            try:
+                driver = GraphDatabase.driver(
+                    neo4j_uri,
+                    auth=(neo4j_username, neo4j_password),
+                    connection_timeout=5,
+                )
+                driver.verify_connectivity()
+                self.neo4j_driver = driver
+                self.logger.info("Neo4j connect at %s", neo4j_uri)
+            except Exception as exc:
+                self.logger.warning(
+                    "Neo4j is enabled but unreachable (%s). Continuing without it.", exc
+                )
+        else:
+            self.logger.info("Neo4j disabled (NEO4J_ENABLED is not true)")
 
         self.cve_fetcher = CVEFetcher(api_key=os.getenv("VULNERS_API_KEY"))
 
@@ -834,6 +846,8 @@ class ThreatModelAgent:
 
     def add_asset_neo4j(self, asset_id, asset_type):
         # Add asset node to Neo4j database
+        if self.neo4j_driver is None:
+            return
         with self.neo4j_driver.session() as session:
             session.run(
                 "MERGE (a:Asset {id: $id, type: $type})",
@@ -843,6 +857,8 @@ class ThreatModelAgent:
 
     def add_vuln_neo4j(self, asset_id, vuln_name):
         # Add vulnerability node and relationship to asset in Neo4j
+        if self.neo4j_driver is None:
+            return
         with self.neo4j_driver.session() as session:
             session.run(
                 """
@@ -856,12 +872,16 @@ class ThreatModelAgent:
 
     def reset_neo4j(self):
         # Clear all nodes and relationships in Neo4j database
+        if self.neo4j_driver is None:
+            return
         with self.neo4j_driver.session() as session:
             session.run("MATCH (n) DETACH DELETE n")
         self.logger.debug("Neo4j database reset completed.")
 
     def run_cypher_query(self, query, parameters=None):
         # Run a cypher query and print the results
+        if self.neo4j_driver is None:
+            return []
         with self.neo4j_driver.session() as session:
             result = session.run(query, parameters or {})
             records = list(result)

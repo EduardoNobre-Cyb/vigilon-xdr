@@ -509,7 +509,22 @@ class Model(Base):
     created_at = Column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
-    
+
+class ApiKey(Base):
+    __tablename__ = "api_keys"
+
+    id = Column(Integer, primary_key=True)
+    key_prefix = Column(String(16), nullable=False)
+    key_hash = Column(String(64), unique=True, nullable=False)
+    label = Column(String(100), nullable=True)
+    owner_id = Column(Integer, ForeignKey("analysts.id"), nullable=False)
+    created_by_id = Column(Integer, ForeignKey("analysts.id"), nullable=True)
+    revoked = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    last_used_at = Column(DateTime(timezone=True), nullable=True)
+
+    owner = relationship("Analyst", foreign_keys=[owner_id])
+
 class Agent(Base):
     __tablename__ = "agents"
 
@@ -526,6 +541,10 @@ class Agent(Base):
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
+    owner_id = Column(Integer, ForeignKey("analysts.id", ondelete="SET NULL"), nullable=True)
+    api_key_id = Column(Integer, ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True)
+    owner = relationship("Analyst", foreign_keys=[owner_id])
+
     # Relationship to telemetry
     telemetry_events = relationship("TelemetryEvent", back_populates="agent", cascade="all, delete-orphan")
     agent_actions = relationship("AgentAction", back_populates="agent", cascade="all, delete-orphan")
@@ -534,6 +553,7 @@ class Agent(Base):
         Index("idx_agent_id", "agent_id"),
         Index("idx_hostname", "hostname"),
         Index("idx_status", "status"),
+        Index("idx_agent_owner", "owner_id"),
     )
 
 class TelemetryEvent(Base):

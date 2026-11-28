@@ -1,4 +1,4 @@
-from flask import Flask, render_template, jsonify, Response
+from flask import Flask, render_template, jsonify, Response, send_from_directory
 from flask_socketio import SocketIO, emit, join_room
 from flask_cors import CORS
 import os
@@ -22,6 +22,7 @@ from data.models.models import (
     Agent,
     TelemetryEvent,
     AgentAction,
+    ApiKey,
     get_session,
 )
 from agents.threat_hunter.threat_hunter_agent import ThreatHunterAgent
@@ -46,6 +47,7 @@ from werkzeug.security import (
     generate_password_hash,
 )
 from werkzeug.utils import secure_filename
+from markupsafe import escape
 from dotenv import load_dotenv
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -56,6 +58,7 @@ import subprocess
 import time
 import atexit
 from sqlalchemy.orm.attributes import flag_modified
+from sqlalchemy import func
 from apscheduler.schedulers.background import BackgroundScheduler
 from contextlib import contextmanager
 import geoip2.database
@@ -114,7 +117,8 @@ def _telemetry_confidence(event) -> float:
     return float(confidence or 0)
 
 # Import agent_manager AFTER socketio is created to avoid circular import
-from agents.agent_manager import dispatch_action_to_agent, ACTIVE_AGENTS, register_agent_handlers, DASHBOARD_ROOM
+from agents.agent_manager import dispatch_action_to_agent, ACTIVE_AGENTS, register_agent_handlers, DASHBOARD_ROOM, tenant_room
+from shared.api_keys import generate_api_key, resolve_api_key
 
 # Register agent WebSocket handlers after socketio is initialized
 register_agent_handlers(socketio, get_db_session)
@@ -140,12 +144,16 @@ jwt = JWTManager(app)
 def handle_dashboard_subscribe(data):
     token = (data or {}).get("token")
     try:
-        decode_token(token)
+        claims = decode_token(token)
     except Exception:
         emit("dashboard_subscribe_error", {"message": "Invalid or expired token"})
         return
-    join_room(DASHBOARD_ROOM)
-    emit("dashboard_subscribed", {"room": DASHBOARD_ROOM})
+    if claims.get("role") == "user":
+        room = tenant_room(claims.get("sub"))
+    else:
+        room = DASHBOARD_ROOM
+    join_room(room)
+    emit("dashboard_subscribed", {"room": room})
 
 AGENT_BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -208,6 +216,43 @@ def admin_required(f):
         return f(*args, **kwargs)
 
     return decorated
+
+STAFF_ROLES = {"analyst", "senior_analyst", "manager", "admin"}
+TENANT_ROLE = "user"
+
+def is_tenant() -> bool:
+    return get_jwt().get("role") == TENANT_ROLE
+
+def current_user_id() -> int:
+    return int(get_jwt_identity())
+
+def staff_required(f):
+    @wraps(f)
+    @jwt_required()
+    def decorated(*args, **kwargs):
+        if get_jwt().get("role") not in STAFF_ROLES:
+            return jsonify({"error": "Not available for this account"}), 403
+        return f(*args, **kwargs)
+
+    return decorated
+
+def tenant_filter():
+    if is_tenant():
+        return [Agent.owner_id == current_user_id()]
+    return []
+
+def scoped_agents(session):
+    return session.query(Agent).filter(*tenant_filter())
+
+def visible_agent(session, agent_id):
+    return scoped_agents(session).filter(Agent.agent_id == agent_id).first()
+
+
+INSTALLER_DIR = AGENT_BASE_DIR / "installer" / "dist"
+INSTALLER_FILES = {
+    "windows": "VigilonSensorInstaller.exe",
+    "linux": "vigilon-sensor-installer",
+}
 
 
 # --- Routes ---
@@ -527,7 +572,7 @@ def server_info():
 def threat_origins():
     reader = get_geoip_reader()
     if not reader:
-        return jsonify({"origins": [], "error": "GeoIP datbaase not found"}), 200
+        return jsonify({"origins": [], "error": "GeoIP database not found"}), 200
 
     session = get_session()
     try:
@@ -535,10 +580,13 @@ def threat_origins():
 
         events = (
             session.query(TelemetryEvent)
+            # Join to Agent so tenant_filter() (Agent.owner_id == me) can apply
+            .join(Agent, TelemetryEvent.agent_id == Agent.id)
             .filter(
                 TelemetryEvent.event_type == "network",
                 TelemetryEvent.timestamp >= since,
                 TelemetryEvent.network_risk_score >= 0.5,
+                *tenant_filter(),
             )
             .order_by(TelemetryEvent.timestamp.desc())
             .limit(200)
@@ -565,7 +613,7 @@ def threat_origins():
                         "lng": geo.location.longitude,
                         "country": geo.country.name,
                         "city": geo.city.name,
-                        "risk_score": event.network_risk_Score,
+                        "risk_score": event.network_risk_score,
                         "timestamp": event.timestamp.isoformat(),
                     })
             except (geoip2.errors.AddressNotFoundError, ValueError):
@@ -579,7 +627,7 @@ def threat_origins():
         session.close()
 
 @app.route("/api/agents/status")
-@login_required
+@staff_required
 def agents_status():
     # Placeholder for agent status data
     # "id" is internal (Redis keys, logs, buttons), so never rename it.
@@ -618,7 +666,7 @@ def agents_status():
 
 
 @app.route("/api/agents/<agent_id>/logs", methods=["GET"])
-@login_required  # Auth Protected
+@staff_required  # Auth Protected
 def get_agent_logs(agent_id):
     """Fetch logs for a specific agent."""
 
@@ -691,7 +739,7 @@ def get_agent_logs(agent_id):
 
 
 @app.route("/api/agents/<agent_id>/logs/stream")
-@login_required
+@staff_required
 def stream_agent_logs(agent_id):
     log_file = os.path.join("logs", f"{agent_id}.log")
 
@@ -919,6 +967,7 @@ def stop_agent(agent_id):
 
 
 @app.route("/api/models", methods=["GET"])
+@staff_required
 def list_models():
     """Get models filtered by agent_id and status"""
 
@@ -976,6 +1025,7 @@ def list_models():
 
 
 @app.route("/api/models/<int:model_id>", methods=["GET"])
+@staff_required
 def get_model(model_id):
     """Get single model by ID"""
     try:
@@ -1008,14 +1058,12 @@ def get_model(model_id):
 
 
 @app.route("/api/models/<int:model_id>/approve", methods=["POST"])
+@admin_required
 def approve_model(model_id):
     """Analyst approves a pending model"""
     try:
-        data = request.json
-        analyst_id = data.get("analyst_id")
-
-        if not analyst_id:
-            return jsonify({"status": "error", "message": "analyst_id required"}), 400
+        # Who approved comes from the login token, never from the request body.
+        analyst_id = current_user_id()
 
         with get_db_session() as session:
             model = session.query(Model).filter_by(id=model_id).first()
@@ -1049,15 +1097,14 @@ def approve_model(model_id):
 
 
 @app.route("/api/models/<int:model_id>/reject", methods=["POST"])
+@admin_required
 def reject_model(model_id):
     """Analyst rejects a pending model"""
     try:
-        data = request.json
-        analyst_id = data.get("analyst_id")
+        # Who rejected comes from the login token, never from the request body.
+        analyst_id = current_user_id()
+        data = request.get_json(silent=True) or {}
         reason = data.get("reason", "")
-
-        if not analyst_id:
-            return jsonify({"status": "error", "message": "analyst_id required"}), 400
 
         with get_db_session() as session:
             model = session.query(Model).filter_by(id=model_id).first()
@@ -1092,17 +1139,15 @@ def reject_model(model_id):
 
 
 @app.route("/api/models/<int:model_id>/deploy", methods=["POST"])
+@admin_required
 def deploy_model(model_id):
     """Deploy an approved model (hot-reload agent)"""
     try:
         from data.models.model_prom_workflow import ModelPromotionWorkflow
         from agents.agent_factory import get_agent
 
-        data = request.json
-        analyst_id = data.get("analyst_id")
-
-        if not analyst_id:
-            return jsonify({"status": "error", "message": "analyst_id required"}), 400
+        # Who deployed comes from the login token, never from the request body.
+        analyst_id = current_user_id()
 
         with get_db_session() as session:
             model = session.query(Model).filter_by(id=model_id).first()
@@ -1195,7 +1240,9 @@ def deploy_model(model_id):
 def get_edr_agents():
     session = get_session()
 
-    agents = session.query(Agent).all()
+    agents = scoped_agents(session).all()
+    # Key labels ("Amy's Laptop") by key id, fetched once, to name sensors in the UI
+    key_labels = dict(session.query(ApiKey.id, ApiKey.label).all())
 
     # Separate by OS type for dashboard
     response = {
@@ -1222,6 +1269,8 @@ def get_edr_agents():
             "last_heartbeat": agent.last_heartbeat.isoformat(),
             "created_at": agent.created_at.isoformat(),
             "is_online": agent.agent_id in ACTIVE_AGENTS,
+            "owner": agent.owner.name if agent.owner else None,
+            "label": key_labels.get(agent.api_key_id),
         }
 
         if agent.os_type == "windows":
@@ -1263,7 +1312,7 @@ def get_edr_agent_telemetry(agent_id):
     limit = request.args.get("limit", 100, type=int)
     event_type = request.args.get("event_type", None)
 
-    agent = session.query(Agent).filter_by(agent_id=agent_id).first()
+    agent = visible_agent(session, agent_id)
     if not agent:
         return jsonify({"error": "EDR agent not found"}), 404
 
@@ -1297,6 +1346,9 @@ def dispatch_edr_agent_action(agent_id):
 
     if not action_type:
         return jsonify({"error": "action_type is required"}), 400
+
+    if visible_agent(session, agent_id) is None:
+        return jsonify({"error": "EDR agent not found"}), 404
     
     try:
         action_id = dispatch_action_to_agent(agent_id, action_type, action_params)
@@ -1314,7 +1366,7 @@ def get_edr_agent_actions(agent_id):
     """Get action history/status for EDR endpoint agent"""
     session = get_session()
 
-    agent = session.query(Agent).filter_by(agent_id=agent_id).first()
+    agent = visible_agent(session, agent_id)
     if not agent:
         return jsonify({"error": "EDR agent not found"}), 404
 
@@ -1347,6 +1399,8 @@ def get_edr_detections():
                 TelemetryEvent.network_risk_score >= min_confidence,
             )
         )
+
+        query = query.filter(*tenant_filter())
 
         if os_type:
             query = query.filter(Agent.os_type == os_type)
@@ -1407,22 +1461,25 @@ def get_edr_summary():
     min_confidence = request.args.get("min_confidence", 0.45, type=float)
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
 
+    threat_query = session.query(ThreatClassification).filter(ThreatClassification.timestamp >= since)
+    event_query = (
+        session.query(TelemetryEvent)
+        .join(Agent, TelemetryEvent.agent_id == Agent.id)
+        .filter(TelemetryEvent.timestamp >= since)
+        .filter(*tenant_filter())
+    )
+    if is_tenant():
+        owned_ids = [a.id for a in scoped_agents(session).all()]
+        threat_query = threat_query.filter(ThreatClassification.agent_id.in_(owned_ids))
+
     telemetry_threats = [
         classification
-        for classification in (
-            session.query(ThreatClassification)
-            .filter(ThreatClassification.timestamp >= since)
-            .order_by(ThreatClassification.timestamp.desc())
-            .all()
-        )
+        for classification in threat_query.order_by(ThreatClassification.timestamp.desc()).all()
         if _classification_origin(classification) == "edr_telemetry"
     ]
 
-    total_events = (
-        session.query(TelemetryEvent)
-        .filter(TelemetryEvent.timestamp >= since)
-        .count()
-    )
+    total_events = event_query.count()
+
     high_conf_detections = sum(
         1
         for classification in telemetry_threats
@@ -1448,16 +1505,25 @@ def search_edr_telemety():
     os_type = data.get("os_type")
     limit = data.get("limit", 100)
 
-    query = session.query(TelemetryEvent)
+    try:
+        limit = min(int(limit), 500)
+    except (TypeError, ValueError):
+        limit = 100
+
+    query = (
+        session.query(TelemetryEvent)
+        .join(Agent, TelemetryEvent.agent_id == Agent.id)
+        .filter(*tenant_filter())
+    )
 
     if event_type:
-        query = query.filter_by(event_type=event_type)
+        query = query.filter(TelemetryEvent.event_type == event_type)
 
     if hostname:
-        query = query.join(Agent).filter(Agent.hostname.ilike(f"%{hostname}%"))
+        query = query.filter(Agent.hostname.ilike(f"%{hostname}%"))
 
     if os_type:
-        query = query.join(Agent).filter(Agent.os_type == os_type)
+        query = query.filter(Agent.os_type == os_type)
 
     events = query.order_by(TelemetryEvent.timestamp.desc()).limit(limit).all()
 
@@ -1474,7 +1540,7 @@ def search_edr_telemety():
     } for event in events])
 
 @app.route("/api/assets")
-@login_required
+@staff_required
 def get_assets():
     """Get all assets from database"""
     session = get_session()
@@ -1497,7 +1563,7 @@ def get_assets():
 
 
 @app.route("/api/vulnerabilities")
-@login_required
+@staff_required
 def get_vulnerabilities():
     """Get all vulnerabilities from database"""
     session = get_session()
@@ -1520,7 +1586,7 @@ def get_vulnerabilities():
 
 
 @app.route("/api/asset-vulnerabilities")
-@login_required
+@staff_required
 def get_asset_vulnerabilities():
     """Get all asset-vulnerability relationships"""
     session = get_session()
@@ -1588,6 +1654,11 @@ def recent_threats():
 
         # Get total threat count BEFORE applying limits
         count_query = session.query(ThreatClassification)
+        owned_ids = None
+        if is_tenant():
+            owned_ids = [a.id for a in scoped_agents(session).all()]
+            count_query = count_query.filter(ThreatClassification.agent_id.in_(owned_ids))
+
         if timeframe != "all":
             since_24h = datetime.now(timezone.utc) - timedelta(hours=24)
             count_query = count_query.filter(ThreatClassification.timestamp >= since_24h)
@@ -1613,6 +1684,8 @@ def recent_threats():
         )
         if timeframe != "all":
             threats = threats.filter(ThreatClassification.timestamp >= since_24h)
+        if owned_ids is not None:
+            threats = threats.filter(ThreatClassification.agent_id.in_(owned_ids))
         threats = (
             threats.order_by(ThreatClassification.id.desc())
             .offset(offset)
@@ -1678,7 +1751,7 @@ def recent_threats():
 
 
 @app.route("/api/threats/<int:threat_id>/review", methods=["PUT"])
-@login_required
+@staff_required
 def review_recent_threat(threat_id):
     """Mark a recent threat as reviewed by analyst and feed to ML models for training."""
     data = request.json or {}
@@ -1764,10 +1837,13 @@ def get_anomalies():
 
     try:
         with get_db_session() as session:
-            # Get recent threats
+            # Get recent threats (tenants: only threats from their own sensors)
+            query = session.query(ThreatClassification)
+            if is_tenant():
+                owned_ids = [a.id for a in scoped_agents(session).all()]
+                query = query.filter(ThreatClassification.agent_id.in_(owned_ids))
             classifications = (
-                session.query(ThreatClassification)
-                .order_by(ThreatClassification.timestamp.desc())
+                query.order_by(ThreatClassification.timestamp.desc())
                 .limit(50)
                 .all()
             )
@@ -1807,10 +1883,13 @@ def get_patterns():
 
     try:
         with get_db_session() as session:
-            # Get recent threats
+            # Get recent threats (tenants: only threats from their own sensors)
+            query = session.query(ThreatClassification)
+            if is_tenant():
+                owned_ids = [a.id for a in scoped_agents(session).all()]
+                query = query.filter(ThreatClassification.agent_id.in_(owned_ids))
             classifications = (
-                session.query(ThreatClassification)
-                .order_by(ThreatClassification.timestamp.desc())
+                query.order_by(ThreatClassification.timestamp.desc())
                 .limit(100)
                 .all()
             )
@@ -1853,7 +1932,7 @@ def get_patterns():
 
 
 @app.route("/api/attack-paths")
-@login_required
+@staff_required
 def get_attack_paths():
     """Fetch ranked attack paths with risk scores for dashboard display."""
     try:
@@ -1930,7 +2009,7 @@ def get_attack_paths():
 
 
 @app.route("/api/reviews/<int:threat_id>/decision", methods=["POST"])
-@login_required
+@staff_required
 def save_review_decision(threat_id):
     data = request.json or {}
     decision = (data.get("decision") or "").strip().lower()
@@ -2104,7 +2183,7 @@ def save_review_decision(threat_id):
 
 
 @app.route("/api/reviews/pending", methods=["GET"])
-@login_required
+@staff_required
 def get_pending_reviews():
     try:
         with get_db_session() as session:
@@ -2148,7 +2227,7 @@ def get_pending_reviews():
 
 
 @app.route("/api/reviews/<int:threat_id>", methods=["GET"])
-@login_required
+@staff_required
 def get_review_context(threat_id):
     session = get_session()
     try:
@@ -2200,7 +2279,7 @@ def get_review_context(threat_id):
 
 
 @app.route("/api/reviews/<int:threat_id>/claim", methods=["POST"])
-@login_required
+@staff_required
 def claim_review(threat_id):
     """Analyst claims a threat for review, preventing double handling."""
     analyst_id = int(get_jwt_identity())
@@ -2242,7 +2321,7 @@ def claim_review(threat_id):
 
 
 @app.route("/api/reviews/<int:threat_id>/lock", methods=["POST"])
-@login_required
+@staff_required
 def lock_threat(threat_id):
     """Lock threat while analyst has modal open (10 min timeout)."""
     analyst_id = int(get_jwt_identity())
@@ -2291,7 +2370,7 @@ def lock_threat(threat_id):
 
 
 @app.route("/api/reviews/<int:threat_id>/unlock", methods=["POST"])
-@login_required
+@staff_required
 def unlock_threat(threat_id):
     """Release lock when modal closes."""
     analyst_id = int(get_jwt_identity())
@@ -2350,7 +2429,7 @@ def force_unlock_threat(threat_id):
 
 
 @app.route("/api/analytics/reviewers", methods=["GET"])
-@login_required
+@staff_required
 def get_reviewer_analytics():
     """Return all reviewer performance metrics."""
     session = get_session()
@@ -2386,7 +2465,7 @@ def get_reviewer_analytics():
 
 
 @app.route("/api/logs")
-@login_required
+@staff_required
 def get_logs():
     try:
         with get_db_session() as session:
@@ -2415,7 +2494,7 @@ def get_logs():
 
 
 @app.route("/upload_log", methods=["POST"])
-@login_required
+@staff_required
 def upload_log():
     if "logfile" not in request.files:
         return jsonify({"error": "No file part"}), 400
@@ -2467,6 +2546,7 @@ def add_analyst():
         email=data["email"],
         role=data.get("role", "analyst"),
         notification_threshold=data.get("notification_threshold", "medium"),
+        contact_email=(data.get("contact_email") or "").strip() or None,
     )
     return jsonify(result)
 
@@ -2515,7 +2595,7 @@ def reset_analyst_password(analyst_id):
 
 
 @app.route("/api/response-actions")
-@login_required
+@staff_required
 def get_response_actions():
     """Get recent response actions."""
     session = get_session()
@@ -2557,6 +2637,7 @@ def list_quarantined_files():
             TelemetryEvent.event_type == "file",
             TelemetryEvent.event_data.op("->>")("auto_response_action") == "quarantine_file",
             TelemetryEvent.event_data.op("->>")("auto_response_mode") == "enforce",
+            *tenant_filter(),
         )
         .order_by(TelemetryEvent.timestamp.desc())
         .limit(200)
@@ -2600,12 +2681,13 @@ def restore_quarantined_file():
     original_path = event_data.get("auto_response_file_path", "")
     file_name = event_data.get("file_name", "unknown")
 
-    agent = session.query(Agent).filter_by(id=event.agent_id).first()
-    if agent:
-        dispatch_action_to_agent(agent.agent_id, "restore_quarantine", {
-            "file_name": file_name,
-            "original_path": original_path,
-        })
+    agent = scoped_agents(session).filter(Agent.id == event.agent_id).first()
+    if not agent:
+        return jsonify({"error": "Quarantine event not found"}), 404
+    dispatch_action_to_agent(agent.agent_id, "restore_quarantine", {
+        "file_name": file_name,
+        "original_path": original_path,
+    })
 
     event_data["quarantine_resolved"] = True
     event.event_data = event_data
@@ -2630,11 +2712,12 @@ def delete_quarantined_file():
     event_data = dict(event.event_data or {})
     file_name = event_data.get("file_name", "unknown")
 
-    agent = session.query(Agent).filter_by(id=event.agent_id).first()
-    if agent:
-        dispatch_action_to_agent(agent.agent_id, "delete_quarantine", {
-            "file_name": file_name,
-        })
+    agent = scoped_agents(session).filter(Agent.id == event.agent_id).first()
+    if not agent:
+        return jsonify({"error": "Quarantine event not found"}), 404
+    dispatch_action_to_agent(agent.agent_id, "delete_quarantine", {
+        "file_name": file_name,
+    })
 
     event_data["quarantine_resolved"] = "deleted"
     event.event_data = event_data
@@ -2642,8 +2725,211 @@ def delete_quarantined_file():
     session.commit()
     return jsonify({"status": "deleted", "deleted_from": "dispatched to agent"})
 
-@app.route("/api/email-notifications")
+@app.route("/api/api-keys", methods=["GET"])
+@admin_required
+def list_api_keys():
+    session = get_session()
+    try:
+        keys = session.query(ApiKey).order_by(ApiKey.created_at.desc()).all()
+        counts = dict(
+            session.query(Agent.api_key_id, func.count(Agent.id))
+            .filter(Agent.api_key_id.isnot(None))
+            .group_by(Agent.api_key_id)
+            .all()
+        )
+        return jsonify([
+            {
+                "id": k.id,
+                "key_prefix": k.key_prefix,
+                "label": k.label,
+                "owner_id": k.owner_id,
+                "owner_name": k.owner.name if k.owner else "?",
+                "owner_email": k.owner.email if k.owner else "?",
+                "revoked": k.revoked,
+                "created_at": k.created_at.isoformat() if k.created_at else None,
+                "last_used_at": k.last_used_at.isoformat() if k.last_used_at else None,
+                "sensor_count": counts.get(k.id, 0),
+            }
+            for k in keys
+        ])
+    finally:
+        session.close()
+
+@app.route("/api/api-keys", methods=["POST"])
+@admin_required
+def create_api_key():
+    data = request.get_json(silent=True) or {}
+    label = (data.get("label") or "").strip()[:100] or None
+    try:
+        owner_id = int(data.get("owner_id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "owner_id is required"}), 400
+
+    session = get_session()
+    try:
+        owner = session.query(Analyst).filter_by(id=owner_id, active=True).first()
+        if not owner:
+            return jsonify({"error": "Account not found or inactive"}), 404
+
+        raw_key, key_hash, key_prefix = generate_api_key()
+        key_row = ApiKey(
+            key_prefix=key_prefix,
+            key_hash=key_hash,
+            label=label,
+            owner_id=owner.id,
+            created_by_id=current_user_id(),
+        )
+        session.add(key_row)
+        session.commit()
+        return jsonify({
+            "id": key_row.id,
+            "api_key": raw_key,
+            "key_prefix": key_prefix,
+            "owner_name": owner.name
+        }), 201
+    finally:
+        session.close()
+
+@app.route("/api/api-keys/<int:key_id>/revoke", methods=["POST"])
+@admin_required
+def revoke_api_key(key_id):
+    session = get_session()
+    try:
+        key_row = session.query(ApiKey).filter_by(id=key_id).first()
+        if not key_row:
+            return jsonify({"error": "API key not found"}), 404
+        key_row.revoked = True
+        session.commit()
+        return jsonify({"status": "revoked", "id": key_id})
+    finally:
+        session.close()
+
+@app.route("/api/analysts/<int:analyst_id>/welcome-email", methods=["POST"])
+@admin_required
+def send_welcome_email(analyst_id):
+    """Email a new account their login, a temporary password, a fresh API key and setup steps."""
+    if not smtp_configured():
+        return jsonify({"error": "Email isn't configured on the server (SMTP settings in .env)"}), 503
+
+    session = get_session()
+    try:
+        account = session.query(Analyst).filter_by(id=analyst_id, active=True).first()
+        if not account:
+            return jsonify({"error": "Account not found or inactive"}), 404
+
+        send_to = account.contact_email or account.email
+
+        # A fresh key just for this email. Older keys can't be re-sent:
+        # only their hash is stored (Step 3).
+        raw_key, key_hash, key_prefix = generate_api_key()
+        session.add(ApiKey(
+            key_prefix=key_prefix,
+            key_hash=key_hash,
+            label="Welcome email",
+            owner_id=account.id,
+            created_by_id=current_user_id(),
+        ))
+
+        # Only give a temporary password if they've never logged in.
+        # If they already chose their own password, leave it alone.
+        temp_password = None
+        if account.must_change_password:
+            temp_password = secrets.token_urlsafe(9)  # 12 random characters
+            account.password_hash = generate_password_hash(temp_password)
+
+        session.flush()  # catch database errors before the email goes out
+
+        # The address tenants can reach. request.host_url would be whatever
+        # *you* typed (e.g. http://127.0.0.1:5000), which is useless to them.
+        dashboard_url = os.environ.get("PUBLIC_DASHBOARD_URL", request.host_url).rstrip("/")
+
+        if temp_password:
+            password_row = (
+                '<tr><td style="color:#8b8fa3;padding:4px 12px 4px 0;">Temporary password</td>'
+                f'<td><code style="color:#e0ddf0;">{temp_password}</code><br>'
+                '<span style="color:#8b8fa3;font-size:11px;">You\'ll be asked to change it when you first log in.</span></td></tr>'
+            )
+            first_step = "Open the dashboard and log in, then choose your own password."
+        else:
+            password_row = (
+                '<tr><td style="color:#8b8fa3;padding:4px 12px 4px 0;">Password</td>'
+                '<td style="color:#c8cad0;">The one you already set (use "Forgot password" on the login page if needed)</td></tr>'
+            )
+            first_step = "Open the dashboard and log in."
+
+        email_html = f"""
+        <div style="font-family:Inter,sans-serif;max-width:560px;margin:0 auto;padding:32px;background:#0d0f1a;border-radius:12px;border:1px solid rgba(124,107,240,0.2);">
+          <div style="text-align:center;margin-bottom:24px;">
+            <h2 style="color:#7c6bf0;font-size:22px;margin:0 0 4px;">Vigilon XDR</h2>
+            <p style="color:#8b8fa3;font-size:12px;text-transform:uppercase;letter-spacing:0.1em;margin:0;">Welcome</p>
+          </div>
+          <p style="color:#c8cad0;font-size:14px;line-height:1.6;">Hi {escape(account.name)}, your account is ready.</p>
+
+          <table style="font-size:13px;margin:16px 0;border-collapse:collapse;">
+            <tr><td style="color:#8b8fa3;padding:4px 12px 4px 0;">Dashboard</td>
+              <td><a href="{dashboard_url}" style="color:#7c6bf0;">{dashboard_url}</a></td></tr>
+            <tr><td style="color:#8b8fa3;padding:4px 12px 4px 0;">Login</td>
+              <td style="color:#e0ddf0;">{escape(account.email)}</td></tr>
+            {password_row}
+          </table>
+
+          <p style="color:#c8cad0;font-size:13px;margin:16px 0 6px;">Your sensor API key:</p>
+          <div style="background:#1d1a38;border:1px solid #2d2855;border-radius:6px;padding:10px;word-break:break-all;">
+            <code style="color:#fbbf24;font-size:13px;">{raw_key}</code>
+          </div>
+
+          <p style="color:#c8cad0;font-size:13px;margin:20px 0 6px;"><strong>Install the sensor</strong></p>
+          <ol style="color:#c8cad0;font-size:13px;line-height:1.7;padding-left:20px;margin:0;">
+            <li>{first_step}</li>
+            <li>Go to <strong>Agent Management → Install a sensor</strong> and download the installer for your system (Windows or Linux).
+              <br><span style="color:#8b8fa3;font-size:12px;">On Linux, make it runnable first: open a terminal in your Downloads folder and run
+              <code style="color:#e0ddf0;">chmod +x vigilon-sensor-installer &amp;&amp; ./vigilon-sensor-installer</code></span></li>
+            <li>Run it on the machine you want to protect, paste the API key above, and click <strong>Connect &amp; Verify</strong>.</li>
+            <li>Your sensor appears on your dashboard within a minute.</li>
+          </ol>
+
+          <p style="color:#8b8fa3;font-size:12px;line-height:1.5;margin-top:20px;">
+            Keep this key private: anyone with it can connect a sensor to your account. If it leaks, reply to this email and it will be revoked.
+          </p>
+          <hr style="border:none;border-top:1px solid rgba(124,107,240,0.15);margin:24px 0 16px;">
+          <p style="color:#5a5d6e;font-size:11px;text-align:center;margin:0;">Vigilon XDR Platform</p>
+        </div>
+        """
+
+        if not send_email(send_to, "Your Vigilon XDR account", email_html):
+            session.rollback()  # no key, no password change: nothing half-done
+            return jsonify({"error": "The email couldn't be sent, so nothing was changed. Check the app logs."}), 502
+
+        session.commit()
+        return jsonify({"status": "sent", "to": send_to, "key_prefix": key_prefix})
+    finally:
+        session.close()
+
+
+@app.route("/api/agent/verify-key", methods=["POST"])
+def verify_agent_key():
+    data = request.get_json(silent=True) or {}
+    session = get_session()
+    try:
+        key_row = resolve_api_key(session, data.get("api_key"))
+        if key_row is None:
+            return jsonify({"valid": False}), 401
+        return jsonify({"valid": True, "owner_name": key_row.owner.name})
+    finally:
+        session.close()
+
+@app.route("/api/downloads/installer/<os_name>")
 @login_required
+def download_installer(os_name):
+    filename = INSTALLER_FILES.get(os_name)
+    if not filename:
+        return jsonify({"error": "Unknown operating system"}), 404
+    if not (INSTALLER_DIR / filename).is_file():
+        return jsonify({"error": "Installer not built yet"}), 404
+    return send_from_directory(INSTALLER_DIR, filename, as_attachment=True)
+
+@app.route("/api/email-notifications")
+@staff_required
 def get_email_notifications():
     """Get email notification history."""
     session = get_session()
@@ -2675,7 +2961,7 @@ def get_email_notifications():
 
 
 @app.route("/api/notification-stats")
-@login_required
+@staff_required
 def get_notification_stats():
     """Get notification statistics."""
     manager = AnalystManager()

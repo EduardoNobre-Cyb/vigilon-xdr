@@ -1,6 +1,8 @@
 import os
 from datetime import datetime
 
+from werkzeug.security import generate_password_hash
+
 from data.models.models import Base, engine, get_session, Analyst, ExternalIOC
 
 
@@ -8,73 +10,7 @@ def initialize_schema() -> None:
     Base.metadata.create_all(bind=engine)
 
 
-ANALYST_SEED_DATA = [
-    {
-        "id": 10,
-        "name": "Clark Sullivan",
-        "email": "c.sullivan.4t@gmail.com",
-        "role": "analyst",
-        "active": True,
-        "notification_threshold": "low",
-        "created_at": "2026-02-07 22:27:52.252847",
-        "updated_at": "2026-03-13 17:20:26.189043",
-        "password_hash": "scrypt:32768:8:1$HbN9EefZlddkufFC$d00f8512cabade3d8807694e270d062f1a69efa0e500c4ccc86bed28bcaa15d734003949e13c45ace7e219b0e4f7f24bbc34ff27d87ab9f6c783cff8bd409016",
-        "last_login": "2026-03-05 12:46:28.533398+00",
-        "must_change_password": False,
-    },
-    {
-        "id": 12,
-        "name": "James Kent",
-        "email": "j.kent.4t@gmail.com",
-        "role": "manager",
-        "active": True,
-        "notification_threshold": "critical",
-        "created_at": "2026-02-07 22:27:52.257018",
-        "updated_at": "2026-03-13 17:20:54.019008",
-        "password_hash": "scrypt:32768:8:1$UGeCI34r2GC2Ay3J$430b119a6b2f5679691b3199f9c393db83ff10253dd1aa6caba40ba1092b6b8fc75cf1732318130365e5d94afec25094d1b05b00a91d5542c3fed6515be547bc",
-        "last_login": None,
-        "must_change_password": True,
-    },
-    {
-        "id": 13,
-        "name": "John Reynolds",
-        "email": "j.reynolds.4t@gmail.com",
-        "role": "analyst",
-        "active": True,
-        "notification_threshold": "low",
-        "created_at": "2026-02-07 22:27:52.258672",
-        "updated_at": "2026-03-13 17:21:02.074408",
-        "password_hash": "scrypt:32768:8:1$zrR8O0PF1t534rwn$fbabfadf18500d7a31ff25f0764ab8643706478881aef1543b6f8028cdff140cc12500eb95f485a16d6b17dcaf3bd024029caf43415b60be74e99663b4f1e96f",
-        "last_login": None,
-        "must_change_password": True,
-    },
-    {
-        "id": 14,
-        "name": "Cody Lawrence",
-        "email": "c.lawrence.4t@gmail.com",
-        "role": "senior_analyst",
-        "active": True,
-        "notification_threshold": "medium",
-        "created_at": "2026-02-07 22:27:52.260113",
-        "updated_at": "2026-03-13 17:21:08.641959",
-        "password_hash": "scrypt:32768:8:1$xHkdEGFwLSKZguzJ$88d05b94fe8de5c5d37ad4a340cb16a4c01ec38a623923c12fd7d877378a94fd0f20dd7e2cfc1adb43b9fee7f713a00539dd0e3260f9a1bbeaf61fb4b8ea2d05",
-        "last_login": "2026-03-03 22:34:24.845758+00",
-        "must_change_password": True,
-    },
-    {
-        "id": 11,
-        "name": "Pete Lang",
-        "email": "p.lang.4t@gmail.com",
-        "role": "admin",
-        "active": True,
-        "notification_threshold": "critical",
-        "created_at": "2026-02-07 22:27:52.255274",
-        "updated_at": "2026-04-25 01:40:31.04612",
-        "password_hash": "scrypt:32768:8:1$V3P6arBMiPa5WFuk$8abbf20c84c4c64e8e538a74f325dabe9cf613c2b0fde4a049a7657e455ecc770efc02cba45b5416dc5f839ee74621876e94a22419ae6e70053d461add728758",
-        "last_login": "2026-04-25 02:40:31.044602+01",
-        "must_change_password": False,
-    },
-]
+ANALYST_SEED_DATA = []
 
 
 IOC_SEED_DATA = [
@@ -283,6 +219,39 @@ def upsert_analysts() -> int:
     finally:
         session.close()
 
+def bootstrap_admin() -> bool:
+    email = os.getenv("DEFAULT_ADMIN_EMAIL", "").strip()
+    password = os.getenv("DEFAULT_ADMIN_PASSWORD", "")
+    name = os.getenv("DEFAULT_ADMIN_NAME", "").strip() or "Admin"
+
+    if not email or not password:
+        return False
+
+    session = get_session()
+    try:
+        if session.query(Analyst).count() > 0:
+            return False
+
+        if len(password) < 12:
+            print("[init_database] DEFAULT_ADMIN_PASSWORD is shorter than 12 characters; admin NOT created")
+            return False
+
+        session.add(
+            Analyst(
+                name=name,
+                email=email,
+                role="admin",
+                active=True,
+                password_hash=generate_password_hash(password),
+                must_change_password=True,
+                notification_threshold="medium",
+            )
+        )
+        session.commit()
+        print(f"[init_database] Created first admin account: {email}")
+        return True
+    finally:
+        session.close()
 
 def upsert_external_iocs() -> int:
     session = get_session()
@@ -321,6 +290,7 @@ def upsert_external_iocs() -> int:
 
 def main() -> None:
     initialize_schema()
+    bootstrap_admin()
 
     if os.getenv("SKIP_DB_SEED", "false").lower() in {"1", "true", "yes"}:
         print("[init_database] SKIP_DB_SEED enabled; skipping seed data")

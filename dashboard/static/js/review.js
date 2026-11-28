@@ -439,7 +439,7 @@ async function loadAttackPaths() {
 
 // Load attack paths on initial dashboard load
 document.addEventListener("DOMContentLoaded", function () {
-  loadAttackPaths();
+  if (!window.IS_TENANT) loadAttackPaths();
 });
 
 // Close modal on ESC key
@@ -462,6 +462,8 @@ window.addEventListener('DOMContentLoaded', () => {
 });
 
 // Initialize on page load
-loadNeedsReviewQueue();
-setInterval(loadNeedsReviewQueue, 30000); // Refresh review queue every 30s
-setInterval(loadAttackPaths, 30000); // Refresh attack paths every 30s
+if (!window.IS_TENANT) {
+  loadNeedsReviewQueue();
+  setInterval(loadNeedsReviewQueue, 30000); // Refresh review queue every 30s
+  setInterval(loadAttackPaths, 30000); // Refresh attack paths every 30s
+}

@@ -12,12 +12,14 @@ async function loadLogs() {
   }
   container.innerHTML = html;
 }
-setInterval(loadLogs, 10000);
-loadLogs();
+if (!window.IS_TENANT) {
+  setInterval(loadLogs, 10000);
+  loadLogs();
+}
 
 function normalizeAnalystRole(role) {
   const normalized = (role || '').toString().trim().toLowerCase().replace(/\s+/g, '_');
-  const allowedRoles = ['analyst', 'senior_analyst', 'manager', 'admin'];
+  const allowedRoles = ['analyst', 'senior_analyst', 'manager', 'admin', 'user'];
   return allowedRoles.includes(normalized) ? normalized : 'analyst';
 }
 
@@ -76,6 +78,9 @@ async function loadAnalysts() {
             class="analyst-edit-btn">
             <span data-icon="edit"></span>
           </button>
+          ${analyst.active ? `<button onclick="sendWelcomeEmail(${analyst.id})" class="analyst-edit-btn" title="Send welcome email">
+            <span data-icon="mail"></span>
+          </button>` : ""}
         </td>
       </tr>`;
     }
@@ -93,8 +98,10 @@ async function loadAnalysts() {
 }
 
 // Load analysts on page load and every 30 seconds
-loadAnalysts();
-setInterval(loadAnalysts, 30000);
+if (window.IS_ADMIN) {
+  loadAnalysts();
+  setInterval(loadAnalysts, 30000);
+}
 
 let _editAnalystId = null;
 let _editAnalystActive = null;

@@ -115,6 +115,10 @@ class EndpointMLModelManager:
         """Score a process event using the ML Models."""
         features = self.process_extractor.extract_features(event_data)
         values = np.array([list(features.values())])
+        # The shared extractor now returns 22 features (8 Windows-focused ones were
+        # appended on 2026-11-20). The Linux process model was trained on the
+        # original first 14, so give it only as many as its scaler expects.
+        values = values[:, :self.process_scaler.n_features_in_]
         scaled = self.process_scaler.transform(values)
         probabilities = self.process_model.predict_proba(scaled)[0]
         return self._positive_probability(self.process_model, probabilities)
@@ -572,7 +576,7 @@ class FileMonitor:
             if not os.path.isfile(file_path):
                 continue
 
-            ext = os.path.splittext(file_path)[1].lower()
+            ext = os.path.splitext(file_path)[1].lower()
             if ext in FILE_SKIP_EXTENSIONS:
                 continue
 

@@ -1,4 +1,4 @@
-function loadDashboardStats() {
+function loadStaffStats() {
   authFetch("/api/logs")
     .then((r) => r.json())
     .then((data) => {
@@ -36,6 +36,9 @@ function loadDashboardStats() {
     .catch(() => {
       document.getElementById("vulns-count").textContent = "0";
     });
+  }
+  function loadDashboardStats() {
+  if (!window.IS_TENANT) loadStaffStats();
 
   authFetch("/api/edr-agents")
     .then((r) => r.json())
@@ -61,7 +64,7 @@ function loadDashboardStats() {
     })
     .catch(() => {});
 
-  authFetch("/api/reviews/pending")
+  if (!window.IS_TENANT) authFetch("/api/reviews/pending")
     .then((r) => r.json())
     .then((data) => {
       const el = document.getElementById("stat-threats-pending");
@@ -342,7 +345,7 @@ loadDashboard();
 setInterval(loadDashboard, 30000);
 
 // Fetch assets
-authFetch("/api/assets")
+if (!window.IS_TENANT) authFetch("/api/assets")
   .then((r) => r.json())
   .then((data) => {
     const tbody = document.getElementById("assets-body");
@@ -360,7 +363,7 @@ authFetch("/api/assets")
   });
 
 // Fetch vulnerabilities
-authFetch("/api/vulnerabilities")
+if (!window.IS_TENANT) authFetch("/api/vulnerabilities")
   .then((r) => r.json())
   .then((data) => {
     const tbody = document.getElementById("vulnerabilities-body");
@@ -378,7 +381,7 @@ authFetch("/api/vulnerabilities")
   });
 
 // Fetch asset-vulnerability mappings
-authFetch("/api/asset-vulnerabilities")
+if (!window.IS_TENANT) authFetch("/api/asset-vulnerabilities")
   .then((r) => r.json())
   .then((data) => {
     const tbody = document.getElementById("asset-vulns-body");

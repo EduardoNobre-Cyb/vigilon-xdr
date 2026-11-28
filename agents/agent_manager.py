@@ -7,8 +7,10 @@ from typing import Dict, Optional
 from flask import request
 from flask_socketio import emit, join_room, leave_room
 from sqlalchemy import func
+import hmac
 
-from data.models.models import Agent, TelemetryEvent, AgentAction, ThreatClassification
+from data.models.models import Agent, TelemetryEvent, AgentAction, ThreatClassification, ApiKey
+from shared.api_keys import resolve_api_key, touch_api_key
 from agents.classification.classifier_agent import ThreatClassificationAgent
 from threading import Thread
 from shared.notify import alerts_enabled, send_alert
@@ -25,6 +27,9 @@ _offline_alerted = set()
 STALENESS_POLL_SECONDS = 10
 
 DASHBOARD_ROOM = "dashboards"
+TENANT_ROOM_PREFIX = "tenant_"
+
+AGENT_OWNERS = {}
 
 _socketio = None
 _get_db_session = None
@@ -44,11 +49,42 @@ def _get_real_db_session():
 
     raise TypeError("Database factory did not return a SQLAlchemy session or a valid session context manager")
 
+def tenant_room(owner_id) -> str:
+    return f"{TENANT_ROOM_PREFIX}{owner_id}"
+
+def _check_agent_key(db, raw_key):
+    key_row = resolve_api_key(db, raw_key)
+    if key_row is not None:
+        return True, key_row
+    if EDR_API_KEY and isinstance(raw_key, str):
+        if hmac.compare_digest(raw_key.strip().encode(), EDR_API_KEY.encode()):
+            return True, None
+    return False, None
+
+def _owner_for(agent_id):
+    if not agent_id:
+        return None
+    if agent_id in AGENT_OWNERS:
+        return AGENT_OWNERS[agent_id]
+    if _get_db_session is None:
+        return None
+    db, _ = _get_real_db_session()
+    try:
+        agent = db.query(Agent).filter_by(agent_id=agent_id).first()
+        owner_id = agent.owner_id if agent else None
+        AGENT_OWNERS[agent_id] = owner_id
+        return owner_id
+    finally:
+        db.close()
+
 def _push_to_dashboards(event_name: str, payload: dict):
     if _socketio is None:
         return
     try:
         _socketio.emit(event_name, payload, room=DASHBOARD_ROOM)
+        owner_id = _owner_for(payload.get("agent_id"))
+        if owner_id is not None:
+            _socketio.emit(event_name, payload, room=tenant_room(owner_id))
     except Exception as e:
         logger.warning(f"Live dashboard push failed ({event_name}): {e}")
 
@@ -62,8 +98,9 @@ def register_agent_handlers(socketio, get_db_session):
     def handle_agent_register(data):
         db, managed = _get_real_db_session()
         try:
-            if EDR_API_KEY and data.get("api_key") != EDR_API_KEY:
-                logger.warning(f"Agent registration rejected: bad or missing api_key from %s", request.remote_addr)
+            allowed, key_row = _check_agent_key(db, data.get("api_key"))
+            if not allowed:
+                logger.warning("Agent registration rejected: bad, revoked or missing api_key from %s", request.remote_addr)
                 emit("error", {"message": "Authentication failed"})
                 return
 
@@ -75,7 +112,7 @@ def register_agent_handlers(socketio, get_db_session):
                 emit("error", {"message": "Missing required agent metadata"})
                 return
 
-            if agent_id == DASHBOARD_ROOM:
+            if agent_id == DASHBOARD_ROOM or str(agent_id).startswith(TENANT_ROOM_PREFIX):
                 emit("error", {"message": "Reserved agent_id"})
                 return
             
@@ -101,8 +138,21 @@ def register_agent_handlers(socketio, get_db_session):
                 )
                 logger.info(f"New agent registered: {agent_id} ({hostname})")
 
+            if key_row is not None:
+                if agent.owner_id is not None and agent.owner_id != key_row.owner_id:
+                    old_key = db.query(ApiKey).filter_by(id=agent.api_key_id).first() if agent.api_key_id else None
+                    if old_key is not None and not old_key.revoked:
+                        logger.warning("Agent %s is enrolled to another account; registration refused", agent_id)
+                        db.rollback()
+                        emit("error", {"message": "This sensor is enrolled to a different account"})
+                        return
+                agent.owner_id = key_row.owner_id
+                agent.api_key_id = key_row.id
+                touch_api_key(key_row)
+        
             db.add(agent)
             db.commit()
+            AGENT_OWNERS[agent_id] = agent.owner_id
 
             ACTIVE_AGENTS[agent_id] = request.sid
             join_room(agent_id)
@@ -145,8 +195,9 @@ def register_agent_handlers(socketio, get_db_session):
     def handle_telemetry(data):
         db, managed = _get_real_db_session()
         try:
-            if EDR_API_KEY and data.get("api_key") != EDR_API_KEY:
-                logger.warning(f"Telemetry rejected: bad or missing api_key from %s", request.remote_addr)
+            allowed, key_row = _check_agent_key(db, data.get("api_key"))
+            if not allowed:
+                logger.warning("Telemetry rejected: bad, revoked or missing api_key from %s", request.remote_addr)
                 emit("error", {"message": "Authentication failed"})
                 return
             
@@ -156,6 +207,11 @@ def register_agent_handlers(socketio, get_db_session):
             agent = db.query(Agent).filter_by(agent_id=agent_id).first()
             if not agent:
                 emit("error", {"message": f"Unknown Agent: {agent_id}"})
+                return
+
+            if key_row is not None and agent.api_key_id != key_row.id:
+                logger.warning("Telemetry rejected: key %s is not the key agent %s enrolled with", key_row.key_prefix, agent_id)
+                emit("error", {"message": "Authentication failed"})
                 return
 
             agent.last_heartbeat = datetime.now(timezone.utc)
@@ -363,6 +419,9 @@ def register_agent_handlers(socketio, get_db_session):
             result_message = data.get("result_message")
 
             action = db.query(AgentAction).filter_by(id=action_id).first()
+            if action and ACTIVE_AGENTS.get(action.agent.agent_id) != request.sid:
+                logger.warning("Ignoring action_result for %s from a socket that isn't its agent", action_id)
+                return
             if action:
                 action.status = status
                 action.executed_at = datetime.now(timezone.utc)

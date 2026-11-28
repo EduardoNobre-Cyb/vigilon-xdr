@@ -366,7 +366,7 @@ def _build_watched_dirs_windows() -> list:
         r"C:\Users\Public",
         r"C:\ProgramData",
         os.environ.get("TEMP", r"C:\Windows\Temp"),
-        r"C:|Windows\Temp",
+        r"C:\Windows\Temp",
     ]
     per_user_subdirs = ["Downloads", "Desktop", "Documents", "Pictures", "Videos", "Music"]
     for profile in glob.glob(r"C:\Users\*"):
