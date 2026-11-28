@@ -1,0 +1,10 @@
+xdr.vigilon.dev {
+    encode gzip
+
+    # Everything goes to the XDR app: dashboard, API, socket.io, installer downloads.
+    reverse_proxy 127.0.0.1:5000
+
+    log {
+        output file /var/log/caddy/access.log
+    }
+}

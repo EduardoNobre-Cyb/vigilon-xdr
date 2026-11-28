@@ -1,0 +1,16 @@
+services:
+  app:
+    # !override REPLACES the port list from docker-compose.yml instead of adding to it.
+    ports: !override
+      - "127.0.0.1:5000:5000"
+    environment:
+      DATABASE_URL: postgresql+psycopg2://threat_user:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/threat_modeling
+
+  postgres:
+    # !reset [] removes the port list completely: reachable from containers only.
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+
+  redis:
+    ports: !reset []
