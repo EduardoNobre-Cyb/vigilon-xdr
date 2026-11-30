@@ -2992,7 +2992,7 @@ def send_welcome_email(analyst_id):
 @app.route("/api/agent/verify-key", methods=["POST"])
 def verify_agent_key():
     ip_key = f"ratelimit:verify-key:ip:{client_ip()}"
-    wait = limit_wait_seconds([ip_key, VERIFY_KEY_MAX_PER_IP, LOGIN_WINDOW_SECONDS])
+    wait = limit_wait_seconds([(ip_key, VERIFY_KEY_MAX_PER_IP, LOGIN_WINDOW_SECONDS)])
     if wait:
         return too_many_requests(wait, "wrong keys")
 
