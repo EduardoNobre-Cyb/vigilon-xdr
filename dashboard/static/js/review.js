@@ -463,7 +463,8 @@ window.addEventListener('DOMContentLoaded', () => {
 
 // Initialize on page load
 if (!window.IS_TENANT) {
-  loadNeedsReviewQueue();
+  // review.js loads before the review box in dashboard.html, so wait for the page to finish
+  window.addEventListener('DOMContentLoaded', loadNeedsReviewQueue);
   setInterval(loadNeedsReviewQueue, 30000); // Refresh review queue every 30s
   setInterval(loadAttackPaths, 30000); // Refresh attack paths every 30s
 }

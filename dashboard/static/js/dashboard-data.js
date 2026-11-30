@@ -1,42 +1,27 @@
 function loadStaffStats() {
+  // The old stat boxes (total-logs, last-import, assets-count, vulns-count) were removed in
+  // the dashboard rebuild. Only write to a box if it's on the page, so one missing box
+  // can't stop the others from filling in.
+  const setText = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  };
+
   authFetch("/api/logs")
     .then((r) => r.json())
-    .then((data) => {
-      document.getElementById("total-logs").textContent = data.logs.length;
-      if (data.logs.length > 0) {
-        const lastLog = data.logs[0];
-        document.getElementById("last-import").textContent = new Date(lastLog.timestamp).toLocaleString();
-      }
-      const el = document.getElementById("stat-events-24h");
-      if (el) el.textContent = data.logs.length.toLocaleString();
-    })
-    .catch(() => {
-      document.getElementById("total-logs").textContent = "0";
-      document.getElementById("last-import").textContent = "Never";
-    });
+    .then((data) => setText("stat-events-24h", data.logs.length.toLocaleString()))
+    .catch(() => setText("stat-events-24h", "0"));
 
   authFetch("/api/assets")
     .then((r) => r.json())
-    .then((data) => {
-      document.getElementById("assets-count").textContent = data.assets.length;
-      const el = document.getElementById("stat-assets");
-      if (el) el.textContent = data.assets.length;
-    })
-    .catch(() => {
-      document.getElementById("assets-count").textContent = "0";
-    })
+    .then((data) => setText("stat-assets", data.assets.length))
+    .catch(() => setText("stat-assets", "0"));
 
   authFetch("/api/vulnerabilities")
     .then((r) => r.json())
-    .then((data) => {
-      document.getElementById("vulns-count").textContent = data.vulnerabilities.length;
-      const el = document.getElementById("stat-vulns");
-      if (el) el.textContent = data.vulnerabilities.length;
-    })
-    .catch(() => {
-      document.getElementById("vulns-count").textContent = "0";
-    });
-  }
+    .then((data) => setText("stat-vulns", data.vulnerabilities.length))
+    .catch(() => setText("stat-vulns", "0"));
+}
   function loadDashboardStats() {
   if (!window.IS_TENANT) loadStaffStats();
 
@@ -301,6 +286,7 @@ function loadDashboard() {
   loadAnomalies();
   loadPatterns();
   loadSensorHealth();
+  loadLatestThreatsCompact();
 
   const roleTag = document.getElementById("user-role-tag");
   if (roleTag) {
