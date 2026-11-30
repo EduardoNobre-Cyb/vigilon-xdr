@@ -9,7 +9,7 @@ from flask_socketio import emit, join_room, leave_room
 from sqlalchemy import func
 import hmac
 
-from data.models.models import Agent, TelemetryEvent, AgentAction, ThreatClassification, ApiKey
+from data.models.models import Agent, TelemetryEvent, AgentAction, ThreatClassification, ApiKey, ThreatReview
 from shared.api_keys import resolve_api_key, touch_api_key
 from agents.classification.classifier_agent import ThreatClassificationAgent
 from threading import Thread
@@ -361,6 +361,21 @@ def register_agent_handlers(socketio, get_db_session):
                                 timestamp=datetime.now(timezone.utc)
                             ) 
                             analysis_db.add(threat_classification)
+
+                            # Same as the log classifier (classifier_agent.py): every "Needs Review"
+                            # threat gets a review record, so it appears in the review queue and
+                            # can be claimed, locked and decided.
+                            if threat_type == "Needs Review":
+                                analysis_db.flush()   # gives threat_classification its id
+                                sla_hours = {"critical": 1, "high": 4, "medium": 24, "low": 72}.get(
+                                    str(severity).lower(), 24
+                                )
+                                analysis_db.add(ThreatReview(
+                                    threat_classification_id=threat_classification.id,
+                                    status="pending",
+                                    severity=str(severity).lower(),
+                                    sla_deadline=datetime.now(timezone.utc) + timedelta(hours=sla_hours),
+                                ))
 
                         analysis_db.commit()
                         logger.info(f"Classified {len(high_conf_events)} events")

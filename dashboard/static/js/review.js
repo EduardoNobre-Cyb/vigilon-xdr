@@ -46,7 +46,7 @@
           <div class="threat-item" style="display:flex; justify-content:space-between;align-items:center;gap:12px;">
             <div>
               <strong>${item.threat_type}</strong> - <span class="severity-${(item.severity || "low").toLowerCase()}">${item.severity}</span><br>
-              <small>Risk: ${item.risk_score}/10 | ${item.asset_name} → ${item.vulnerability_name}</small>
+              <small>Risk: ${item.risk_score}/10 | ${item.origin === "edr_telemetry" ? "EDR Telemetry" : `${item.asset_name} → ${item.vulnerability_name}`}</small>
             </div>
             <button class="btn" onclick="openReviewModal(${item.id})">Review</button>
           </div>

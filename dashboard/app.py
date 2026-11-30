@@ -2183,7 +2183,9 @@ def save_review_decision(threat_id):
             review.sla_breached = True
 
         # Add to training dataset
-        if decision != "false_positive":
+        # Only log-based threats feed the text classifier's training set: it learns
+        # "vulnerability description -> threat type", and EDR threats have no description.
+        if decision != "false_positive" and classification.vulnerability_id:
             # Get vulnerability description from relationship
             vulnerability = (
                 session.query(Vulnerability)
@@ -2283,8 +2285,8 @@ def get_pending_reviews():
                     Vulnerability.name.label("vulnerability_name"),
                     ThreatClassification.timestamp.label("created_at"),
                 )
-                .join(Asset, ThreatClassification.asset_id == Asset.id)
-                .join(
+                .outerjoin(Asset, ThreatClassification.asset_id == Asset.id)
+                .outerjoin(
                     Vulnerability,
                     ThreatClassification.vulnerability_id == Vulnerability.id,
                 )
@@ -2302,7 +2304,11 @@ def get_pending_reviews():
                     "asset_name": r.asset_name,
                     "vulnerability_name": r.vulnerability_name,
                     "created_at": r.created_at.isoformat() if r.created_at else None,
-                    "origin": "log_ingestion",
+                    "origin": (
+                        "edr_telemetry"
+                        if r.asset_name is None and r.vulnerability_name is None
+                        else "log_ingestion"
+                    ),
                 }
                 for r in rows
             ]
