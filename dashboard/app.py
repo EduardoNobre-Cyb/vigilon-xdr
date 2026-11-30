@@ -47,6 +47,7 @@ from werkzeug.security import (
     generate_password_hash,
 )
 from werkzeug.utils import secure_filename
+from werkzeug.middleware.proxy_fix import ProxyFix
 from markupsafe import escape
 from dotenv import load_dotenv
 from datetime import datetime, timedelta, timezone
@@ -79,8 +80,20 @@ def get_db_session():
 
 
 app = Flask(__name__)
-CORS(app)  # Enable CORS for all routes and origins
-socketio = SocketIO(app, cors_allowed_origins="*")
+TRUSTED_PROXIES = int(os.getenv("TRUSTED_PROXIES", "0"))
+if TRUSTED_PROXIES > 0:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=TRUSTED_PROXIES, x_proto=TRUSTED_PROXIES)
+
+ALLOWED_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv(
+        "ALLOWED_ORIGINS",
+        "http://localhost:5000,http://127.0.0.1:5000,http://192.168.56.1:5000"
+    ).split(",")
+    if origin.strip()
+]
+CORS(app, origins=ALLOWED_ORIGINS)  # Enable CORS for all routes and origins
+socketio = SocketIO(app, cors_allowed_origins=ALLOWED_ORIGINS)
 _geoip_reader = None
 
 
@@ -139,6 +152,52 @@ app.config["JWT_QUERY_STRING_NAME"] = "token"
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # Max upload size: 16MB
 
 jwt = JWTManager(app)
+
+LOGIN_WINDOW_SECONDS = int(os.getenv("LOGIN_WINDOW_SECONDS", "900"))
+LOGIN_MAX_PER_EMAIL = int(os.getenv("LOGIN_MAX_PER_EMAIL", "5"))
+LOGIN_MAX_PER_IP = int(os.getenv("LOGIN_MAX_PER_IP", "15"))
+VERIFY_KEY_MAX_PER_IP = int(os.getenv("VERIFY_KEY_MAX_PER_IP", "10"))
+FORGOT_WINDOW_SECONDS = 3600
+FORGOT_MAX_PER_IP = 5
+FORGOT_MAX_PER_EMAIL = 3
+
+def client_ip() -> str:
+    return request.remote_addr or "unknown"
+
+def limit_wait_seconds(checks) -> int:
+    try:
+        for key, max_count, window in checks:
+            count = redis_client.get(key)
+            if count is not None and int(count) >= max_count:
+                ttl = redis_client.ttl(key)
+                if ttl < 0:
+                    redis_client.expire(key, window)
+                    ttl = window
+                return ttl
+    except redis.RedisError as exc:
+        app.logger.warning("Rate limiter unavailable (Redis error): %s", exc)
+    return 0
+
+def limit_hit(keys, window: int) -> None:
+    try:
+        for key in keys:
+            if redis_client.incr(key) == 1:
+                redis_client.expire(key, window)
+    except redis.RedisError as exc:
+        app.logger.warning("Rate limiter unavailable (Redis error): %s", exc)
+
+def limit_clear(*keys) -> None:
+    try:
+        redis_client.delete(*keys)
+    except redis.RedisError:
+        pass
+
+def too_many_requests(wait_seconds: int, what: str):
+    minutes = max(1, round(wait_seconds / 60))
+    response = jsonify({"error": f"Too many {what}. Try again in {minutes} minute{'s' if minutes != 1 else ''}."})
+    response.status_code = 429
+    response.headers["Retry-After"] = str(wait_seconds)
+    return response
 
 @socketio.on("dashboard_subscribe")
 def handle_dashboard_subscribe(data):
@@ -281,15 +340,32 @@ def api_login():
     if not email or not password:
         return jsonify({"error": "Email and password required"}), 400
 
+    ip = client_ip()
+    email_key = f"ratelimit:login:email:{email.lower()}"
+    ip_key = f"ratelimit:login:ip:{ip}"
+
+    wait = limit_wait_seconds([
+        (email_key, LOGIN_MAX_PER_EMAIL, LOGIN_WINDOW_SECONDS),
+        (ip_key, LOGIN_MAX_PER_IP, LOGIN_WINDOW_SECONDS),
+    ])
+    if wait:
+        app.logger.warning("Login refused (rate limit) for %s from %s", email, ip)
+        return too_many_requests(wait, "failed sign-ins")
+
     session = get_session()
     try:
         analyst = session.query(Analyst).filter_by(email=email, active=True).first()
 
-        # Same message for both "not found" and "wrong password" — don't leak which
-        if not analyst or not analyst.password_hash:
+        if (
+            not analyst
+            or not analyst.password_hash
+            or not check_password_hash(analyst.password_hash, password)
+        ):
+            limit_hit([email_key, ip_key], LOGIN_WINDOW_SECONDS)
+            app.logger.warning("Failed login for %s from %s", email, ip)
             return jsonify({"error": "Invalid credentials"}), 401
-        if not check_password_hash(analyst.password_hash, password):
-            return jsonify({"error": "Invalid credentials"}), 401
+
+        limit_clear(email_key)
 
         must_change = bool(analyst.must_change_password)
         token = create_access_token(
@@ -395,6 +471,16 @@ def api_forgot_password():
     email = data.get("email", "").strip()
     if not email:
         return jsonify({"message": "If that email exists, a reset link has been sent."}), 200
+
+    ip_key = f"ratelimit:forgot:ip:{client_ip()}"
+    email_key = f"ratelimit:forgot:email:{email.lower()}"
+    wait = limit_wait_seconds([
+        (ip_key, FORGOT_MAX_PER_IP, FORGOT_WINDOW_SECONDS),
+        (email_key, FORGOT_MAX_PER_EMAIL, FORGOT_WINDOW_SECONDS),
+    ])
+    if wait:
+        return too_many_requests(wait, "reset requests")
+    limit_hit([ip_key, email_key], FORGOT_WINDOW_SECONDS)
 
     session = get_session()
     try: 
@@ -2819,28 +2905,25 @@ def send_welcome_email(analyst_id):
 
         send_to = account.contact_email or account.email
 
-        # A fresh key just for this email. Older keys can't be re-sent:
-        # only their hash is stored (Step 3).
+
+        body = request.get_json(silent=True) or {}
+        label = (body.get("label") or "").strip()[:100] or f"{account.name}'s PC"[:100]
         raw_key, key_hash, key_prefix = generate_api_key()
         session.add(ApiKey(
             key_prefix=key_prefix,
             key_hash=key_hash,
-            label="Welcome email",
+            label=label,
             owner_id=account.id,
             created_by_id=current_user_id(),
         ))
 
-        # Only give a temporary password if they've never logged in.
-        # If they already chose their own password, leave it alone.
         temp_password = None
         if account.must_change_password:
-            temp_password = secrets.token_urlsafe(9)  # 12 random characters
+            temp_password = secrets.token_urlsafe(9)
             account.password_hash = generate_password_hash(temp_password)
 
-        session.flush()  # catch database errors before the email goes out
+        session.flush()
 
-        # The address tenants can reach. request.host_url would be whatever
-        # *you* typed (e.g. http://127.0.0.1:5000), which is useless to them.
         dashboard_url = os.environ.get("PUBLIC_DASHBOARD_URL", request.host_url).rstrip("/")
 
         if temp_password:
@@ -2901,18 +2984,24 @@ def send_welcome_email(analyst_id):
             return jsonify({"error": "The email couldn't be sent, so nothing was changed. Check the app logs."}), 502
 
         session.commit()
-        return jsonify({"status": "sent", "to": send_to, "key_prefix": key_prefix})
+        return jsonify({"status": "sent", "to": send_to, "key_prefix": key_prefix, "label": label})
     finally:
         session.close()
 
 
 @app.route("/api/agent/verify-key", methods=["POST"])
 def verify_agent_key():
+    ip_key = f"ratelimit:verify-key:ip:{client_ip()}"
+    wait = limit_wait_seconds([ip_key, VERIFY_KEY_MAX_PER_IP, LOGIN_WINDOW_SECONDS])
+    if wait:
+        return too_many_requests(wait, "wrong keys")
+
     data = request.get_json(silent=True) or {}
     session = get_session()
     try:
         key_row = resolve_api_key(session, data.get("api_key"))
         if key_row is None:
+            limit_hit([ip_key], LOGIN_WINDOW_SECONDS)
             return jsonify({"valid": False}), 401
         return jsonify({"valid": True, "owner_name": key_row.owner.name})
     finally:

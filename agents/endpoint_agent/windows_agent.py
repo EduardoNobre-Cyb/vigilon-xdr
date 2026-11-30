@@ -34,6 +34,7 @@ from static_feature_extractor import (
     verify_authenticode,
 )
 from agents.endpoint_agent.windows_event_collector import SysmonProcessCollector
+from agents.endpoint_agent.desktop_notify import DesktopNotifier
 
 try:
     import win32file
@@ -771,6 +772,7 @@ class WindowsEndpointAgent:
         self.telemetry_buffer = deque(maxlen=TELEMETRY_BATCH_SIZE)
         self.running = False
         self.last_telemetry_send = time.time()
+        self.desktop = DesktopNotifier(AUTO_RESPONSE_MODE, BACKEND_URL)
 
         logger.info("Loading ML models...")
         self.ml_manager = MLModelManager()
@@ -844,6 +846,7 @@ class WindowsEndpointAgent:
                 p = psutil.Process(pid)
                 p.terminate()
                 result = f"Process {pid} terminated"
+                self.desktop.action_done("Vigilon: a program was stopped", f"Process {pid} was stopped from the Vigilon dashboard.")
 
             elif action_type == "quarantine_file":
                 file_path = action_params.get("file_path")
@@ -855,6 +858,7 @@ class WindowsEndpointAgent:
                 os.makedirs(QUARANTINE_DIR_WINDOWS, exist_ok=True)
                 os.rename(file_path, quarantine_path)
                 result = f"File quarantined to {quarantine_path}"
+                self.desktop.action_done("Vigilon: a file was quarantined", f"{os.path.basename(file_path)} was moved to quarantine from the Vigilon dashboard.")
 
             elif action_type == "restore_quarantine":
                 file_name = action_params.get("file_name", "")
@@ -967,6 +971,8 @@ class WindowsEndpointAgent:
                 events = self.collect_telemetry()
                 for event in events:
                     self.telemetry_buffer.append(event)
+                    self.desktop.telemetry_event(event)
+                self.desktop.tick()
 
                 if len(self.telemetry_buffer) >= TELEMETRY_BATCH_SIZE:
                     self.send_telemetry()

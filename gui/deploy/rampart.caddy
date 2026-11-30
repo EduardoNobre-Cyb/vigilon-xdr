@@ -1,0 +1,11 @@
+rampart.vigilon.dev {
+    encode gzip
+    import security_headers
+
+    # The Rampart app (gui container). It runs with network_mode: host on 127.0.0.1:8080.
+    reverse_proxy 127.0.0.1:8080
+
+    log {
+        output file /var/log/caddy/rampart-access.log
+    }
+}

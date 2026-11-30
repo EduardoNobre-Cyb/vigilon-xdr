@@ -1,0 +1,16 @@
+{
+    "name": "Vigilon",
+    "short_name": "Vigilon",
+    "description": "Monitor and control the Vigilon WAF",
+    "id": "/",
+    "start_url": "/#/home",
+    "display": "standalone",
+    "display_override": ["window-controls-overlay"],
+    "background_color": "#0D0B18",
+    "theme_color": "#0D0B18",
+    "icons": [
+        { "src": "img/icon-192.png", "sizes": "192x192", "type": "image/png" },
+        { "src": "img/icon-512.png", "sizes": "512x512", "type": "image/png" },
+        { "src": "img/vigilon-owl.svg", "sizes": "any", "type": "image/svg+xml" }
+    ]
+}

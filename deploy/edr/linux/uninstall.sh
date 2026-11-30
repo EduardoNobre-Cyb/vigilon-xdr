@@ -16,4 +16,9 @@ if [[ -f /etc/audit/rules.d/vigilon-edr.rules ]]; then
     augenrules --load || true
 fi
 
+systemctl --global disable vigilon-notifier.service 2>/dev/null || true
+rm -f /etc/systemd/user/vigilon-notifier.service /usr/share/applications/vigilon-sensor.desktop
+pkill -f "endpoint_agent/desktop_notifier.py" 2>/dev/null || true
+rm -rf /var/lib/vigilon-edr/notify
+
 echo "Vigilon EDR service removed."

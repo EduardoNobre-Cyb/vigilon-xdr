@@ -176,9 +176,34 @@ $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopI
     -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $taskSettings -Force | Out-Null
 
+$NotifyDir = "$DataDir\notify"
+New-Item -ItemType Directory -Force -Path $NotifyDir | Out-Null
+# SYSTEM and Administrators may write; normal users (Users group) may only read,
+# so nobody can plant a fake popup.
+icacls "$NotifyDir" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Warning "Couldn't set permissions on $NotifyDir" }
+
+# pythonw.exe = Python without a console window.
+$PythonW = Join-Path (Split-Path $Python) "pythonw.exe"
+if (-not (Test-Path $PythonW)) { $PythonW = $Python }
+$NotifierTask = "Vigilon EDR Notifier"
+$notifierAction = New-ScheduledTaskAction -Execute $PythonW `
+    -Argument "`"$InstallDir\agents\endpoint_agent\desktop_notifier.py`"" `
+    -WorkingDirectory "$InstallDir\agents\endpoint_agent"
+$notifierTrigger = New-ScheduledTaskTrigger -AtLogOn
+# BUILTIN\Users: runs as whoever logs on, inside their own desktop session.
+$notifierPrincipal = New-ScheduledTaskPrincipal -GroupId "S-1-5-32-545" -RunLevel Limited
+$notifierSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel
+Register-ScheduledTask -TaskName $NotifierTask -Action $notifierAction -Trigger $notifierTrigger `
+    -Principal $notifierPrincipal -Settings $notifierSettings -Force | Out-Null
+# Stop an old helper (from an earlier install) so the new code is used.
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*desktop_notifier.py*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
 Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*run-agent.ps1*" -or $_.CommandLine -like "*windows_agent.py*" } | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-ScheduledTask -TaskName $TaskName
+Start-ScheduledTask -TaskName $NotifierTask -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 8
 Get-ScheduledTask -TaskName $TaskName | Select-Object TaskName, State | Format-Table
 Write-Host "Installed. Log: $LogDir\agent.log"

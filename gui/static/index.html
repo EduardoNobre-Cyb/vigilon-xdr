@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+        <title>Vigilon Rampart</title>
+        <meta name="theme-color" content="#0D0B18">
+        <link rel="icon" href="img/vigilon-owl.svg" type="image/svg+xml">
+        <link rel="apple-touch-icon" href="img/icon-192.png">
+        <link rel="manifest" href="manifest.webmanifest">
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap">
+        <link rel="stylesheet" href="css/app.css">
+    </head>
+    <body>
+        <div class="titlebar-drag" aria-hidden="true"></div>
+        <main id="login-view" class="login" hidden>
+            <form id="login-form" class="login-card">
+                <div class="brand-mark login-mark"></div>
+                <h1>Vigilon Rampart</h1>
+                <p class="muted">Sign in with your Vigilon Account.</p>
+                <label>Email <input id="email" type="email" autocomplete="username" required></label>
+                <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+                <p id="login-error" class="form-error" role="alert"></p>
+                <button class="btn primary">Sign in</button>
+            </form>
+        </main>
+
+        <div id="app" class="app" hidden>
+            <aside class="sidebar">
+                <a class="brand" href="#/home"><span class="brand-mark"></span><span>Vigilon <div class="waf-name">Rampart</div></span></a>
+                <nav id="side-nav" aria-label="Main"></nav>
+                <div class="sidebar-user"><span id="user-chip"></span></div>
+            </aside>
+
+            <header class="topbar">
+                <a class="brand" href="#/home" aria-label="Home"><span class="brand-mark"></span></a>
+                <h1 id="page-title"></h1>
+            </header>
+
+            <main id="view" class="view"></main>
+
+            <nav id="tab-bar" class="tab-bar" aria-label="Main"></nav>
+        </div>
+
+        <div id="splash" class="splash" hidden></div>
+
+        <div id="modal" class="modal" hidden>
+            <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+                <header><h2 class="modal-title" id="modal-title"></h2><button class="modal-close" aria-label="Close">✕</button></header>
+                <div class="modal-body"></div>
+            </div>
+        </div>
+
+        <div id="toasts" class="toasts" aria-live="polite"></div>
+
+        <script type="module" src="js/app.js"></script>
+    </body>
+
+</html>

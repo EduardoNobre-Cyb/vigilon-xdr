@@ -78,7 +78,7 @@ async function loadAnalysts() {
             class="analyst-edit-btn">
             <span data-icon="edit"></span>
           </button>
-          ${analyst.active ? `<button onclick="sendWelcomeEmail(${analyst.id})" class="analyst-edit-btn" title="Send welcome email">
+          ${analyst.active ? `<button onclick="sendWelcomeEmail(${analyst.id}, '${escapedName}')" class="analyst-edit-btn" title="Send welcome email">
             <span data-icon="mail"></span>
           </button>` : ""}
         </td>

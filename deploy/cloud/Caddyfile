@@ -1,5 +1,22 @@
+# Shared security headers, imported by every site below and by private site files.
+(security_headers) {
+    header {
+        # Browsers must use HTTPS for this site for a year, even if someone types http://
+        Strict-Transport-Security "max-age=31536000"
+        # Don't guess file types (stops an uploaded .txt being run as script)
+        X-Content-Type-Options "nosniff"
+        # Nobody may show our pages inside a frame (clickjacking)
+        X-Frame-Options "DENY"
+        # Send only the site name, never the full URL (with tokens) to other sites
+        Referrer-Policy "strict-origin-when-cross-origin"
+        # Don't advertise "Caddy" to scanners
+        -Server
+    }
+}
+
 xdr.vigilon.dev {
     encode gzip
+    import security_headers
 
     # Everything goes to the XDR app: dashboard, API, socket.io, installer downloads.
     reverse_proxy 127.0.0.1:5000
@@ -8,3 +25,6 @@ xdr.vigilon.dev {
         output file /var/log/caddy/access.log
     }
 }
+
+# Extra sites that live only on the VM (not in this public repo).
+import /etc/caddy/sites-private/*.caddy

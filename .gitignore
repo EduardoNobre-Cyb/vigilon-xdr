@@ -84,15 +84,6 @@ neo4j_logs/
 pids/
 *.bak
 
-# Not committed yet: Rampart WAF + GUI/mobile + Nginx (added later)
-waf/
-gui/
-nginx/
-data/waf/
-docker/waf.Dockerfile
-docker/gui.Dockerfile
-docker-compose.yml
-.env.example
 
 # Runtime models used by Sensor and Sentinel
 !data/models/EDR/*.pkl

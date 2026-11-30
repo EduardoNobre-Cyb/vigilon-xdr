@@ -1742,3 +1742,40 @@ tr:hover {
   font-family: 'Share Tech Mono', 'Courier New', monospace;
   font-size: 13px;
 }
+
+/* ===== Phone layout (≤ 768px), added 2026-11-30 =====
+   Works together with the viewport <meta> tag in every template: without that tag phones
+   pretend to be ~980px wide and none of the max-width: 768px rules ever apply. */
+@media (max-width: 768px) {
+  /* iOS Safari zooms the page when you tap an input whose text is under 16px. */
+  input, select, textarea, .login-input, .form-input { font-size: 16px; }
+
+  /* Header: drop the subtitle and greeting so logo, role and Logout fit on one line. */
+  .header-brand-subtitle { display: none; }
+  .user-greeting { display: none; }
+
+  /* Detection Queue: hide OS Version so the other 5 columns fit; headers wrap at spaces only. */
+  .edr-table th { font-size: 10px; word-break: normal; overflow-wrap: normal; }
+  .edr-table th:nth-child(2), .edr-table td:nth-child(2) { display: none; }
+  .edr-table th:nth-child(1), .edr-table td:nth-child(1) { width: 20%; }
+  .edr-table th:nth-child(3), .edr-table td:nth-child(3) { width: 12%; }
+  .edr-table th:nth-child(4), .edr-table td:nth-child(4) { width: 20%; }
+  .edr-table th:nth-child(5), .edr-table td:nth-child(5) { width: 22%; }
+  .edr-table th:nth-child(6), .edr-table td:nth-child(6) { width: 26%; }
+
+  /* Quarantine: the 7-column table scrolls sideways instead of being cut off. */
+  .quarantine-body { overflow-x: auto; padding: 12px; }
+  .quarantine-table { min-width: 640px; }
+  .quarantine-header { padding: 12px; gap: 8px; }
+
+  /* EDR Actions: full screen, and the 3 columns stack top to bottom.
+     !important is needed because the modal's layout is in inline style="" attributes. */
+  #edr-actions-modal > div { width: 100vw !important; height: 100dvh !important; border-radius: 0 !important; }
+  .edr-actions-grid { grid-template-columns: 1fr !important; overflow-y: auto; }
+  .edr-actions-grid > div { border-right: none !important; border-bottom: 1px solid var(--border); overflow: visible !important; }
+  .edr-actions-grid > div:nth-child(1),
+  .edr-actions-grid > div:nth-child(2) { max-height: 240px; overflow-y: auto !important; }
+
+  /* Edit Analyst popup: min-width 340px + 64px padding was wider than a phone. */
+  #edit-analyst-modal > div { min-width: 0 !important; width: 92vw; box-sizing: border-box; padding: 20px !important; }
+}

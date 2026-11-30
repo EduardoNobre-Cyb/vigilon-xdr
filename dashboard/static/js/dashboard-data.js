@@ -420,6 +420,8 @@ function showPage(pageId, navEl) {
   if (navEl) {
     document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
     navEl.classList.add('active');
+    // On phones the nav is a sideways-scrolling tab bar: bring the chosen tab into view.
+    navEl.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
   }
 }
 

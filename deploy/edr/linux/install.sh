@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Vigilon EDR Linux sensor installer.
-#
-# Two ways to run it:
-#   1. Dev mode (your lab VMs): run the agent straight from the project folder.
-#        sudo ./install.sh [/path/to/threat-defense-system]
-#   2. Installer mode (the desktop installer): copy the bundled sensor to /opt/vigilon-edr.
-#        sudo ./install.sh --source /path/to/payload --backend-url https://... --api-key-file /tmp/key.txt
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then
@@ -230,6 +223,58 @@ if grep -q '^PROCESS_COLLECTOR=auditd' "$ENV_FILE"; then
     fi
 else
     rm -f "$AUDIT_RULES"
+fi
+
+install -d -m 755 /var/lib/vigilon-edr/notify
+if ! command -v notify-send >/dev/null; then
+    echo "notify-send is missing. Installing libnotify-bin..."
+    (apt-get update -qq && apt-get install -y libnotify-bin) \
+        || echo "Couldn't install libnotify-bin: desktop popups won't show." >&2
+fi
+
+# GNOME takes the popup's header icon and its Settings -> Notifications entry from this file.
+DASHBOARD_URL="$(grep -m1 '^BACKEND_URL=' "$ENV_FILE" | cut -d= -f2-)"
+cat > /usr/share/applications/vigilon-sensor.desktop <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Vigilon Sensor
+Comment=Vigilon EDR sensor alerts
+Icon=$AGENT_DIR/agents/endpoint_agent/notify_assets/vigilon-owl.svg
+Exec=xdg-open $DASHBOARD_URL
+NoDisplay=true
+X-GNOME-UsesNotifications=true
+DESKTOP
+chmod 644 /usr/share/applications/vigilon-sensor.desktop
+
+NOTIFIER_UNIT=/etc/systemd/user/vigilon-notifier.service
+cat > "$NOTIFIER_UNIT" <<UNIT
+[Unit]
+Description=Vigilon desktop notifications
+
+[Service]
+ExecStart=/usr/bin/python3 $AGENT_DIR/agents/endpoint_agent/desktop_notifier.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+UNIT
+chmod 644 "$NOTIFIER_UNIT"
+# --global = turn it on for every user account, at their next login.
+systemctl --global enable vigilon-notifier.service
+
+# Start it now for whoever is running the installer (sudo or the desktop installer's pkexec).
+DESKTOP_USER="${SUDO_USER:-}"
+if [[ -z "$DESKTOP_USER" && -n "${PKEXEC_UID:-}" ]]; then
+    DESKTOP_USER="$(id -nu "$PKEXEC_UID")"
+fi
+if [[ -n "$DESKTOP_USER" && "$DESKTOP_USER" != "root" ]]; then
+    if systemctl --user -M "$DESKTOP_USER@" daemon-reload 2>/dev/null \
+        && systemctl --user -M "$DESKTOP_USER@" restart vigilon-notifier.service 2>/dev/null; then
+        echo "Desktop notifications started for $DESKTOP_USER"
+    else
+        echo "Desktop notifications will start at $DESKTOP_USER's next login."
+    fi
 fi
 
 systemctl daemon-reload

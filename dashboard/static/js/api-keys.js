@@ -125,16 +125,26 @@ async function revokeApiKey(id) {
     loadApiKeys();
 }
 
-async function sendWelcomeEmail(accountId) {
-    if (!confirm("Send a welcome email to this user?")) return;
+async function sendWelcomeEmail(accountId, accountName) {
+    const label = prompt(
+        "Send a welcome email with a new sensor API key.\n\nName this key (shown in API Keys): ", `${accountName || "User"}'s PC`
+    );
+    if (label === null) return;
+    if (!label.trim()) {
+        alert("The key needs a name.");
+        return;
+    }
     const msg = document.getElementById("add-user-message");
     msg.textContent = "Sending...";
     msg.style.color = "var(--fg-dim)";
     try {
-        const res = await authFetch(`/api/analysts/${accountId}/welcome-email`, { method: "POST" });
+        const res = await authFetch(`/api/analysts/${accountId}/welcome-email`, {
+             method: "POST",
+             body: JSON.stringify({ label: label.trim().slice(0, 100) }),
+            });
         const data = await res.json();
         if (res.ok) {
-            msg.textContent = `Welcome email sent to ${data.to} (key ${data.key_prefix}…).`;
+            msg.textContent = `Welcome email sent to ${data.to} (key "${data.label}", ${data.key_prefix}…).`;
             msg.style.color = "#34d399";
             loadApiKeys();
         } else {

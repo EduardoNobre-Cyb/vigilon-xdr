@@ -1,0 +1,165 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: threat-defense-app
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:5000:5000"      # loopback: gui backend (DASHBOARD_URL) + browser on the host
+      - "192.168.56.1:5000:5000"   # VirtualBox host-only: EDR agent VMs only, never on wlan0/LAN/internet
+    environment:
+      DATABASE_URL: postgresql+psycopg2://threat_user:threat_password@postgres:5432/threat_modeling
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USERNAME: neo4j
+      NEO4J_PASSWORD: neo4jpassword
+      NEO4J_ENABLED: ${NEO4J_ENABLED:-false}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-this-in-production}
+      VULNERS_API_KEY: ${VULNERS_API_KEY:-}
+      SKIP_DB_SEED: ${SKIP_DB_SEED:-false}
+      DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-}
+      DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD:-ChangeMe123!}
+      DEFAULT_ADMIN_NAME: ${DEFAULT_ADMIN_NAME:-}
+      EDR_API_KEY: ${EDR_API_KEY:-}
+      SMTP_SERVER: ${SMTP_SERVER:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Vigilon Team}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4
+    volumes:
+      - ./logs:/app/logs
+      - ./pids:/app/pids
+      - ./test_logs:/app/test_logs
+      - ./data/models:/app/data/models
+      - ./installer/dist:/app/installer/dist:ro
+
+  waf:
+    build:
+      context: .
+      dockerfile: docker/waf.Dockerfile
+    container_name: threat-defense-waf
+    restart: unless-stopped
+    environment:
+      WAF_HOST: 0.0.0.0
+      WAF_PORT: "5001"
+      WAF_DATA_DIR: /app/waf_data
+      WAF_API_TOKEN: ${WAF_API_TOKEN:?Set WAF_API_TOKEN in .env}
+      NTFY_URL: ${NTFY_URL:-https://ntfy.sh}
+      NTFY_TOPIC: ${NTFY_TOPIC:-}
+      NTFY_TOKEN: ${NTFY_TOKEN:-}
+      BARK_URL: ${BARK_URL:-https://api.day.app}
+      BARK_KEY: ${BARK_KEY:-}
+      NOTIFY_ICON_URL: ${NOTIFY_ICON_URL:-}
+      NOTIFY_CLICK_URL: ${NOTIFY_CLICK_URL:-}
+      NOTIFY_MIN_SEVERITY: ${NOTIFY_MIN_SEVERITY:-medium}
+    ports:
+     - "127.0.0.1:5001:5001"
+    volumes:
+      - ./data/waf:/app/waf_data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5001/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  gui:
+    build:
+      context: .
+      dockerfile: docker/gui.Dockerfile
+    container_name: threat-defense-gui
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      WAF_URL: http://127.0.0.1:5001
+      DASHBOARD_URL: http://127.0.0.1:5000
+      WAF_API_TOKEN: ${WAF_API_TOKEN:?Set WAF_API_TOKEN in .env}
+      GUI_SECRET_KEY: ${GUI_SECRET_KEY:?Set GUI_SECRET_KEY in .env}
+      NTFY_URL: ${NTFY_URL:-https://ntfy.sh}
+      NTFY_TOPIC: ${NTFY_TOPIC:-}
+      NTFY_TOKEN: ${NTFY_TOKEN:-}
+      BARK_URL: ${BARK_URL:-https://api.day.app}
+      BARK_KEY: ${BARK_KEY:-}
+      NOTIFY_ICON_URL: ${NOTIFY_ICON_URL:-}
+      NOTIFY_CLICK_URL: ${NOTIFY_CLICK_URL:-}
+      GUI_HOST: ${GUI_BIND:-127.0.0.1}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-0}
+      GUI_COOKIE_SECURE: ${GUI_COOKIE_SECURE:-false}
+      RAMPART_PUBLIC_URL: ${RAMPART_PUBLIC_URL:-}
+    depends_on:
+      - waf
+      - app
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+
+  postgres:
+    image: postgres:16
+    container_name: threat-defense-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: threat_modeling
+      POSTGRES_USER: threat_user
+      POSTGRES_PASSWORD: threat_password
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U threat_user -d threat_modeling"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: threat-defense-redis
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  neo4j:
+    image: neo4j:5
+    container_name: threat-defense-neo4j
+    profiles: ["graph"]
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: neo4j/neo4jpassword
+    ports:
+      - "7475:7474"
+      - "7688:7687"
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -a bolt://localhost:7687 -u neo4j -p neo4jpassword 'RETURN 1' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+
+volumes:
+  postgres_data:
+  redis_data:
+  neo4j_data:
+  neo4j_logs:

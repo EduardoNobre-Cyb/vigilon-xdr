@@ -12,6 +12,10 @@ rm -rf "$STAGE" "$ROOT/installer/build"
 mkdir -p "$STAGE/agents/endpoint_agent" "$STAGE/data/models/EDR" "$STAGE/deploy/edr"
 cp agents/__init__.py agents/feature_extractor.py agents/static_feature_extractor.py "$STAGE/agents/"
 cp agents/endpoint_agent/linux_agent.py agents/endpoint_agent/linux_event_collector.py "$STAGE/agents/endpoint_agent/"
+cp agents/endpoint_agent/linux_agent.py agents/endpoint_agent/linux_event_collector.py \
+   agents/endpoint_agent/desktop_notify.py agents/endpoint_agent/desktop_notifier.py \
+   agents/endpoint_agent/notify_demo.py "$STAGE/agents/endpoint_agent/"
+cp -r agents/endpoint_agent/notify_assets "$STAGE/agents/endpoint_agent/notify_assets"
 cp -r data/models/EDR/linux "$STAGE/data/models/EDR/linux"
 cp -r deploy/edr/linux "$STAGE/deploy/edr/linux"
 find "$STAGE" \( -name "*.bak" -o -name "__pycache__" \) -prune -exec rm -rf {} +

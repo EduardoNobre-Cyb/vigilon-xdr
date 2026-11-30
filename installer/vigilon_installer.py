@@ -16,7 +16,7 @@ from tkinter import messagebox, ttk
 
 # LAB DEFAULT for testing before the cloud is live. Change back to
 # "https://vigilon-nobre.duckdns.org" before building the cloud installers.
-DEFAULT_BACKEND_URL = "http://192.168.56.1:5000"
+DEFAULT_BACKEND_URL = "https://xdr.vigilon.dev"
 VERIFY_PATH = "/api/agent/verify-key"
 
 BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))

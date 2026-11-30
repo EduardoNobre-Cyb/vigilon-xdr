@@ -29,6 +29,7 @@ from agents.static_feature_extractor import (
     DocumentFeatureExtractor, get_doc_feature_names,
 )
 from agents.endpoint_agent.linux_event_collector import AuditdProcessCollector
+from agents.endpoint_agent.desktop_notify import DesktopNotifier
 
 try:
     from inotify_simple import INotify, flags as inotify_flags
@@ -698,6 +699,7 @@ class LinuxEndpointAgent:
         self.running = False
         self.telemetry_buffer = deque(maxlen=TELEMETRY_BATCH_SIZE)
         self.last_flush_time = time.time()
+        self.desktop = DesktopNotifier(AUTO_RESPONSE_MODE, BACKEND_URL)
 
         self.ml_manager = EndpointMLModelManager()
         self.process_monitor = ProcessMonitor(self.ml_manager)
@@ -763,6 +765,7 @@ class LinuxEndpointAgent:
                 pid = action_params.get("pid")
                 os.kill(pid, signal.SIGKILL)
                 result_message = f"Process {pid} terminated"
+                self.desktop.action_done("Vigilon: a program was stopped", f"Process {pid} terminated from the Vigilon dashboard.")
 
             elif action_type == "quarantine_file":
                 file_path = action_params.get("file_path")
@@ -771,6 +774,7 @@ class LinuxEndpointAgent:
                 quarantine_path = os.path.join(quarantine_dir, os.path.basename(file_path))
                 os.rename(file_path, quarantine_path)
                 result_message = f"File moved to quarantine: {quarantine_path}"
+                self.desktop.action_done("Vigilon: a file was quarantined", f"{os.path.basename(file_path)} was moved to quarantine from the Vigilon dashboard.")
 
             elif action_type == "restore_quarantine":
                 file_name = action_params.get("file_name", "")
@@ -911,6 +915,8 @@ class LinuxEndpointAgent:
             try:
                 for event in self.collect_telemetry():
                     self.telemetry_buffer.append(event)
+                    self.desktop.telemetry_event(event)
+                self.desktop.tick()
 
                 now = time.time()
                 should_flush = (
