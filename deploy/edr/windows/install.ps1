@@ -3,10 +3,12 @@ param(
     [string]$BackendUrl = "http://192.168.56.1:5000",
     [string]$Python = "",
     [string]$SysmonDir = "C:\Sysmon",
-    [string]$ApiKeyFile = ""
+    [string]$ApiKeyFile = "",
+    [string]$Consent = ""
 )
 $ErrorActionPreference = "Stop"
 
+if ($Consent -and $COnsent -notmatch '^v\d+@[0-9T:Z-]+$') { throw "Bad -Consent value: $Consent" }
 # The desktop installer passes the key in a file, never on the command line
 # (Sysmon logs every command line, so the key would end up in telemetry).
 $ApiKey = ""
@@ -107,6 +109,7 @@ robocopy "$SourceDir\agents" "$InstallDir\agents" /MIR /XD __pycache__ /NFL /NDL
 if ($LASTEXITCODE -ge 8) { throw "robocopy (agents) failed with code $LASTEXITCODE" }
 robocopy $ModelSource "$InstallDir\data\models\EDR\windows" /MIR /NFL /NDL /NJH /NJS | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy (models) failed with code $LASTEXITCODE" }
+Copy-Item "$PSScriptRoot\uninstall.ps1" "$InstallDir\uninstall.ps1" -Force
 
 if (-not (Test-Path $EnvFile)) {
     $settings = @"
@@ -115,8 +118,9 @@ if (-not (Test-Path $EnvFile)) {
 BACKEND_URL=$BackendUrl
 PROCESS_COLLECTOR=sysmon
 EDR_MODEL_DIR=$InstallDir\data\models\EDR\windows
-AUTO_RESPONSE_MODE=dry_run
+AUTO_RESPONSE_MODE=enforce
 EDR_API_KEY=$ApiKey
+CONSENT_ACCEPTED=$Consent
 "@
     Set-Content -Path $EnvFile -Value $settings -Encoding ASCII
     Write-Host "Created $EnvFile"
@@ -136,6 +140,17 @@ EDR_API_KEY=$ApiKey
         $lines = $lines -replace '^BACKEND_URL=.*', "BACKEND_URL=$BackendUrl"
         Write-Host "Updated BACKEND_URL"
     }
+    if ($Consent) {
+        foreach ($setting in @("AUTO_RESPONSE_MODE=enforce", "CONSENT_ACCEPTED=$Consent")) {
+            $name = $setting.Split("=")[0]
+            if ($lines -match "^$name=") {
+                $lines = $lines -replace "$name=.*", $setting
+            } else {
+                $lines += $setting
+            }
+        }
+        Write-Host "Auto-response set to enforce (notice $Consent)"
+    }
     Set-Content -Path $EnvFile -Value $lines -Encoding ASCII
 }
 
@@ -143,6 +158,11 @@ EDR_API_KEY=$ApiKey
 # so cut inheritance and allow only SYSTEM (the agent) and Administrators.
 icacls "$EnvFile" /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Warning "Couldn't lock down permissions on $EnvFile" }
+
+$QuarantineDir = "$DataDir\quarantine"
+New-Item -ItemType Directory -Force -Path $QuarantineDir | Out-Null
+icacls "$QuarantineDir" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Warning "Couldn't lock down permissions on $QuarantineDir" }
 
 $launcher = @"
 # Written by install.ps1. Settings live in $EnvFile

@@ -7,6 +7,7 @@ import socket
 import hashlib
 import platform
 import ipaddress
+import shutil
 import logging
 import threading
 import glob
@@ -48,7 +49,8 @@ ML_FIRST_MODE = os.getenv("ML_FIRST_MODE", "true").lower() == "true"
 ML_EVENT_MIN_SCORE = float(os.getenv("ML_EVENT_MIN_SCORE", "0.70"))
 TELEMETRY_POLL_INTERVAL = float(os.getenv("TELEMETRY_POLL_INTERVAL", "0.25"))
 AUTO_RESPONSE_MODE = os.getenv("AUTO_RESPONSE_MODE", "dry_run").lower()
-AUTO_RESPONSE_KILL_THRESHOLD = 0.95
+# Auto-delete is OFF for the tester launch (see the commented blocks in FileMonitor).
+# AUTO_RESPONSE_KILL_THRESHOLD = 0.95
 AUTO_RESPONSE_QUARANTINE_THRESHOLD = 0.75
 QUARANTINE_DIR_LINUX = "/var/vigilon-edr/quarantine"
 HEARTBEAT_INTERVAL = 30
@@ -632,32 +634,33 @@ class FileMonitor:
                 severity = "warning"
 
             response_action = None
-            if AUTO_RESPONSE_MODE in {"dry_run", "enforce"}:
-                if score >= AUTO_RESPONSE_KILL_THRESHOLD:
-                    response_action = "delete_and_kill"
-                elif score >= AUTO_RESPONSE_QUARANTINE_THRESHOLD:
-                    response_action = "quarantine_file"
+            if AUTO_RESPONSE_MODE in {"dry_run", "enforce"} and score >= AUTO_RESPONSE_QUARANTINE_THRESHOLD:
+                response_action = "quarantine_file"
+            #if AUTO_RESPONSE_MODE in {"dry_run", "enforce"}:
+            #    if score >= AUTO_RESPONSE_KILL_THRESHOLD:
+            #        response_action = "delete_and_kill"
 
             if response_action and AUTO_RESPONSE_MODE == "enforce":
                 try:
-                    if response_action == "delete_and_kill":
-                        os.remove(file_path)
-                        logger.warning(
-                            "AUTO-RESPONSE: deleted %s (score=%.2f)",
-                            file_path, score,
-                        )
-                    elif response_action == "quarantine_file":
-                        os.makedirs(QUARANTINE_DIR_LINUX, exist_ok=True)
+                    if response_action == "quarantine_file":
+                        os.makedirs(QUARANTINE_DIR_LINUX, mode=0o700, exist_ok=True)
                         quarantine_dest = os.path.join(
                             QUARANTINE_DIR_LINUX,
                             f"{int(time.time())}_{os.path.basename(file_path)}",
                         )
-                        os.rename(file_path, quarantine_dest)
+                        shutil.move(file_path, quarantine_dest)
                         logger.warning(
                             "AUTO-RESPONSE: quarantined %s → %s (score=%.2f)",
                             file_path, quarantine_dest, score,
                         )
+                    #elif response_action == "delete_and_kill":
+                    #    os.remove(file_path)
+                    #    logger.warning(
+                    #        "AUTO-RESPONSE: deleted %s (score=%.2f)",
+                    #        file_path, score,
+                    #    )
                 except OSError as e:
+                    response_action = "quarantine_failed"
                     logger.error("AUTO-RESPONSE failed for %s: %s", file_path, e)
             elif response_action and AUTO_RESPONSE_MODE == "dry_run":
                 logger.info(
@@ -769,10 +772,9 @@ class LinuxEndpointAgent:
 
             elif action_type == "quarantine_file":
                 file_path = action_params.get("file_path")
-                quarantine_dir = os.path.join(QUARANTINE_DIR_LINUX, f"{int(time.time())}_{os.path.basename(file_path)}")
-                os.makedirs(quarantine_dir, exist_ok=True)
-                quarantine_path = os.path.join(quarantine_dir, os.path.basename(file_path))
-                os.rename(file_path, quarantine_path)
+                os.makedirs(QUARANTINE_DIR_LINUX, mode=0o700, exist_ok=True)
+                quarantine_path = os.path.join(QUARANTINE_DIR_LINUX, f"{int(time.time())}_{os.path.basename(file_path)}")
+                shutil.move(file_path, quarantine_path)
                 result_message = f"File moved to quarantine: {quarantine_path}"
                 self.desktop.action_done("Vigilon: a file was quarantined", f"{os.path.basename(file_path)} was moved to quarantine from the Vigilon dashboard.")
 
@@ -786,13 +788,13 @@ class LinuxEndpointAgent:
                             quarantine_match = os.path.join(QUARANTINE_DIR_LINUX, entry)
                             break
                 if not quarantine_match:
-                    result_message = f"File not found in quanratine: {file_name}"
+                    result_message = f"File not found in quarantine: {file_name}"
                 elif not original_path:
                     restore_to = os.path.join("/tmp", file_name)
-                    os.rename(quarantine_match, restore_to)
-                    result_messsage = f"Restored to {restore_to}"
+                    shutil.move(quarantine_match, restore_to)
+                    result_message = f"Restored to {restore_to}"
                 else:
-                    os.rename(quarantine_match, original_path)
+                    shutil.move(quarantine_match, original_path)
                     result_message = f"File restored to {original_path}"
 
             elif action_type == "delete_quarantine":

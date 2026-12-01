@@ -11,5 +11,6 @@ Remove-Item "HKCU:\Software\Classes\AppUserModelId\Vigilon.Sensor" -Recurse -Err
 Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*run-agent.ps1*" -or $_.CommandLine -like "*windows_agent.py*" } | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 Remove-Item -Recurse -Force "C:\Program Files\Vigilon EDR" -ErrorAction SilentlyContinue
-Write-Host "Vigilon EDR Sensor removed. Settings and logs kept in C:\ProgramData\Vigilon EDR"
+Remove-Item -Force "C:\ProgramData\Vigilon EDR\agent.env" -ErrorAction SilentlyContinue
+Write-Host "Vigilon EDR Sensor removed. Logs and any quarantined files kept in C:\ProgramData\Vigilon EDR"
 Write-Host "To remove Sysmon: C:\Sysmon\Sysmon64.exe -u"

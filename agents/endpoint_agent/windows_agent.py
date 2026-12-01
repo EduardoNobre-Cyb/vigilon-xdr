@@ -11,6 +11,7 @@ import subprocess
 import socket
 import platform
 import ipaddress
+import shutil
 import hashlib
 import glob
 import ctypes
@@ -51,7 +52,7 @@ CONFIDENCE_THRESHOLD_SEND = 0.0
 CONFIDENCE_THRESHOLD_ALERT = 0.70
 CONFIDENCE_THRESHOLD_AUTO_RESPONSE = 0.95
 AUTO_RESPONSE_MODE = os.getenv("AUTO_RESPONSE_MODE", "dry_run").lower()
-AUTO_RESPONSE_KILL_THRESHOLD = 0.95
+#AUTO_RESPONSE_KILL_THRESHOLD = 0.95
 AUTO_RESPONSE_QUARANTINE_THRESHOLD = 0.75
 QUARANTINE_DIR_WINDOWS = r"C:\ProgramData\Vigilon EDR\Quarantine"
 PROCESS_COLLECTOR = os.getenv("PROCESS_COLLECTOR", "polling").lower()
@@ -544,31 +545,32 @@ class FileMonitor:
 
             response_action = None
             if AUTO_RESPONSE_MODE in ("dry_run", "enforce"):
-                if score >= AUTO_RESPONSE_KILL_THRESHOLD:
-                    response_action = "delete_and_kill"
-                elif score >= AUTO_RESPONSE_QUARANTINE_THRESHOLD:
+                if score >= AUTO_RESPONSE_QUARANTINE_THRESHOLD:
                     response_action = "quarantine_file"
+                #elif score >= AUTO_RESPONSE_KILL_THRESHOLD:
+                #    response_action = "delete_and_kill"
 
             if response_action and AUTO_RESPONSE_MODE == "enforce":
                 try:
-                    if response_action == "delete_and_kill":
-                        os.remove(file_path)
-                        logger.warning(
-                            "AUTO-RESPONSE: deleted %s (score=%.2f)",
-                            file_path, score,
-                        )
-                    elif response_action == "quarantine_file":
+                    if response_action == "quarantine_file":
                         os.makedirs(QUARANTINE_DIR_WINDOWS, exist_ok=True)
                         quarantine_dest = os.path.join(
                             QUARANTINE_DIR_WINDOWS,
-                            f"{int(time.time())}_{os.path.basename(file_path)}",
+                            f"{int(time.time())}_{os.path.basename(file_path)}"
                         )
-                        os.rename(file_path, quarantine_dest)
+                        shutil.move(file_path, quarantine_dest)
                         logger.warning(
                             "AUTO-RESPONSE: quarantined %s → %s (score=%.2f)",
                             file_path, quarantine_dest, score,
-                        )
+                        )    
+                    #elif response_action == "delete_and_kill":
+                    #    os.remove(file_path)
+                    #    logger.warning(
+                    #        "AUTO-RESPONSE: deleted %s (score=%.2f)",
+                    #        file_path, score,
+                    #    )
                 except OSError as e:
+                    response_action = "quarantine_failed"
                     logger.error("AUTO-RESPONSE failed for %s: %s", file_path, e)
             elif response_action and AUTO_RESPONSE_MODE == "dry_run":
                 logger.info(
@@ -856,7 +858,7 @@ class WindowsEndpointAgent:
                     f"{int(time.time())}_{os.path.basename(file_path)}"
                 )
                 os.makedirs(QUARANTINE_DIR_WINDOWS, exist_ok=True)
-                os.rename(file_path, quarantine_path)
+                shutil.move(file_path, quarantine_path)
                 result = f"File quarantined to {quarantine_path}"
                 self.desktop.action_done("Vigilon: a file was quarantined", f"{os.path.basename(file_path)} was moved to quarantine from the Vigilon dashboard.")
 
@@ -875,10 +877,10 @@ class WindowsEndpointAgent:
                     restore_to = os.path.join(
                         os.path.expandvars(r"%USERPROFILE%\Desktop"), file_name
                     )
-                    os.rename(quarantine_match, restore_to)
+                    shutil.move(quarantine_match, restore_to)
                     result = f"File restored to {restore_to}"
                 else:
-                    os.rename(quarantine_match, original_path)
+                    shutil.move(quarantine_match, original_path)
                     result = f"File restored to {original_path}"
 
             elif action_type == "delete_quarantine":

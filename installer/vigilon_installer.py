@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
 import urllib.error
 import urllib.request
@@ -18,6 +19,45 @@ from tkinter import messagebox, ttk
 # "https://vigilon-nobre.duckdns.org" before building the cloud installers.
 DEFAULT_BACKEND_URL = "https://xdr.vigilon.dev"
 VERIFY_PATH = "/api/agent/verify-key"
+
+CONSENT_VERSION = "1"
+CONSENT_TEXT = """\
+Vigilon XDR Platform is a security test project. It runs in the background with administrator rights to protect this computer.
+
+EARLY STAGE: PLEASE READ
+Vigilon Sensors are at an early stage of development. Its detection machine-learning models are still being trained, so it will make mistakes: it can flag safe programs or files as threats, and it can miss real threats or be blind to some kinds of attack altogether. It is being improved all the time, and the sensor will receive regular updates as detection gets better. Your reports of mistakes help with that.
+
+WHAT IT WATCHES
+• Programs that start, including their command lines
+• New or changed files in common folders (Downloads, Desktop, Documents, temp folders)
+• Network connections that programs make
+
+WHAT IT SENDS to the Vigilon server (xdr.vigilon.dev, Oracle Cloud, France)
+• Program names, command lines and user names
+• File names, folder paths, sizes and fingerprints (SHA-256)
+• Network destinations (IP address and port)
+• This computer's name and IP address
+It never sends the contents of your files, passwords, keystrokes or screenshots. Command lines can include text typed after a program's name.
+
+WHAT IT DOES TO PROTECT YOU
+If a file looks like malware, Vigilon Sensor moves it to a locked quarantine folder and shows a popup. It never deletes your files. It can sometimes flag a safe file by mistake: you can restore it from your Vigilon dashboard (Agent Management → Quarantined).
+
+WHO CAN SEE YOUR DATA
+Only you and the Vigilon administrator. Other testers can't.
+
+HOW YOUR DATA IS USED
+• To detect threats on this computer and show them on your dashboard.
+• To train and improve Vigilon Sensor's detection models. Before anything is used for training, this computer's name, your user name and IP addresses are removed or replaced, and file contents are never collected.
+• How long it's kept: everyday activity is deleted from the server after 30 days. Alerts are kept for up to a year.
+
+TESTING IT YOURSELF
+You're welcome to test the Sensor with your own attack or malware tests, and to send what you find (what you ran, what Vigilon caught or missed) to security@vigilon.dev. Only test on computers you own, ideally a virtual machine, never on other people's devices. Only test your own computer's sensor, not the Vigilon server or website, unless the administrator has agreed to it first. Testing is at your own risk.
+
+YOUR CHOICES
+• Uninstall the Sensor at any time.
+• Ask the administrator (by email or message) to delete your account and data at any time.
+• Keep your normal antivirus switched on. This is a test project, not a replacement.
+"""
 
 BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 PAYLOAD_DIR = BASE_DIR / "payload"
@@ -83,15 +123,15 @@ def verify_key(backend_url: str, api_key: str):
         return False, f"Verification failed: {e}"
 
 
-def build_install_command(os_name: str, backend_url: str, key_file: str):
+def build_install_command(os_name: str, backend_url: str, key_file: str, consent: str):
     if os_name == "windows":
         script = PAYLOAD_DIR / "deploy" / "edr" / "windows" / "install.ps1"
         return [
-            "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-SourceDir", str(PAYLOAD_DIR), "-BackendUrl", backend_url, "-ApiKeyFile", key_file,
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-SourceDir", str(PAYLOAD_DIR), "-BackendUrl", backend_url, "-ApiKeyFile", key_file, "-Consent", consent,
         ]
     if os_name == "linux":
         script = PAYLOAD_DIR / "deploy" / "edr" / "linux" / "install.sh"
-        cmd = ["bash", str(script), "--source", str(PAYLOAD_DIR), "--backend-url", backend_url, "--api-key-file", key_file]
+        cmd = ["bash", str(script), "--source", str(PAYLOAD_DIR), "--backend-url", backend_url, "--api-key-file", key_file, "--consent", consent]
         if os.geteuid() != 0:
             cmd = ["pkexec"] + cmd
         return cmd
@@ -112,6 +152,7 @@ class InstallerApp(tk.Tk):
         self.verified = False
         self.output_queue = queue.Queue()
         self.key_file = None
+        self.consent = None
 
         sans = pick_font(["Inter", "Segoe UI", "Noto Sans", "Cantarell", "DejaVu Sans", "Helvetica"], "TkDefaultFont")
         mono = pick_font(["JetBrains Mono", "Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Courier New"], "TkFixedFont")
@@ -151,7 +192,7 @@ class InstallerApp(tk.Tk):
         self.body = tk.Frame(self, bg=WINDOW_BG)
         self.body.pack(fill="both", expand=True, padx=40, pady=(6, 28))
 
-        self.show_connect()
+        self.show_consent()
         # Editing either field after a successful check means it has to be checked again
         self.api_key.trace_add("write", lambda *_: self.reset_verification())
         self.backend_url.trace_add("write", lambda *_: self.reset_verification())
@@ -237,7 +278,42 @@ class InstallerApp(tk.Tk):
         self.primary.config(state="normal" if enabled else "disabled",
                             bg=PRIMARY if enabled else "#4a4180", cursor="hand2" if enabled else "arrow")
 
-    # ---------- step 1: connect ----------
+    def show_consent(self):
+        self.clear_body()
+        self.steps.delete("all")
+
+        tk.Label(self.body, text="Before you install", bg=WINDOW_BG, fg=FG, font=self.f_label).pack(anchor="w")
+        tk.Label(self.body, text="Please read what the sensor does. Nothing is installed unless you accept.", bg=WINDOW_BG, fg=FAINT, font=self.f_hint).pack(anchor="w", pady=(2, 8))
+
+        box = tk.Frame(self.body, bg=INPUT_BG, highlightthickness=1, highlightbackground=BORDER)
+        box.pack(fill="both", expand=True)
+        scroll = tk.Scrollbar(box, bg=WINDOW_BG, troughcolor=INPUT_BG, relief="flat", bd=0)
+        scroll.pack(side="right", fill="y")
+        notice = tk.Text(box, bg=INPUT_BG, fg=FG, font=self.f_hint, relief="flat", bd=0, height=8, wrap="word", padx=12, pady=10, highlightthickness=0, yscrollcommand=scroll.set)
+        notice.pack(side="left", fill="both", expand=True)
+        scroll.config(command=notice.yview)
+        notice.insert("end", CONSENT_TEXT)
+        notice.config(state="disabled")
+
+        self.agree = tk.BooleanVar(value=False)
+        tk.Checkbutton(self.body, text="I have this and agree", variable=self.agree, command=lambda: self.set_primary_enabled(self.agree.get()), bg=WINDOW_BG, fg=FG, selectcolor=INPUT_BG, activebackground=WINDOW_BG, activeforeground=FG, highlightthickness=0, bd=0, font=self.f_body, cursor="hand2").pack(anchor="w", pady=(10, 8))
+
+        buttons = tk.frame(self.body, bg=WINDOW_BG)
+        buttons.pack(fill="x")
+        self.secondary_button(buttons, "Decline", self.on_decline).pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.primary.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.set_primary_enabled(False)
+
+    def on_accept(self):
+        if not self.agree.get():
+            return
+        self.consent = f"v{CONSENT_VERSION}@{time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())}"
+        self.show_connect()
+
+    def on_decline(self):
+        messagebox.showinfo("Vigilon", "Nothing was installed. You can delete this installer.")
+        self.destroy()
+# ---------- step 1: connect ----------
     def show_connect(self):
         self.clear_body()
         self.draw_steps(1)
@@ -296,7 +372,7 @@ class InstallerApp(tk.Tk):
 
     # ---------- step 2: install ----------
     def show_install(self):
-        if not self.verified:
+        if not self.verified or not self.consent:
             return
         self.clear_body()
         self.draw_steps(2)
@@ -326,7 +402,7 @@ class InstallerApp(tk.Tk):
             f.write(self.api_key.get().strip())
 
         try:
-            cmd = build_install_command(self.os_name, self.backend_url.get().strip(), self.key_file)
+            cmd = build_install_command(self.os_name, self.backend_url.get().strip(), self.key_file, self.consent)
         except RuntimeError as e:
             self.append_log(str(e) + "\n")
             self.show_done(-1)

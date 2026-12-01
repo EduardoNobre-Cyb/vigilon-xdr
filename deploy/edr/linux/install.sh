@@ -10,17 +10,24 @@ SOURCE_DIR=""
 BACKEND_URL=""
 API_KEY_FILE=""
 POSITIONAL_DIR=""
+CONSENT=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --source)       SOURCE_DIR="$2"; shift 2 ;;
         --backend-url)  BACKEND_URL="$2"; shift 2 ;;
         --api-key-file) API_KEY_FILE="$2"; shift 2 ;;
+        --consent)      CONSENT="$2"; shift 2 ;;
         -h|--help)
             sed -n '2,9p' "$0"; exit 0 ;;
         *)              POSITIONAL_DIR="$1"; shift ;;
     esac
 done
+
+if [[ -n "$CONSENT" && ! "$CONSENT" =~ ^v[0-9]+@[0-9T:Z-]+$ ]]; then
+    echo "Bad --consent value: $CONSENT" >&2
+    exit 1
+fi
 
 API_KEY=""
 if [[ -n "$API_KEY_FILE" ]]; then
@@ -93,6 +100,7 @@ if [[ -n "$SOURCE_DIR" ]]; then
     mkdir -p "$AGENT_DIR/data/models/EDR"
     cp -r "$SOURCE_DIR/data/models/EDR/linux" "$AGENT_DIR/data/models/EDR/linux"
     find "$AGENT_DIR" -name "__pycache__" -type d -prune -exec rm -rf {} +
+    install -m 755 "$SOURCE_DIR/deploy/edr/linux/uninstall.sh" "$AGENT_DIR/uninstall.sh"
 
     # A venv left over from an earlier install may use a different (unsupported)
     # Python. Packages can't be moved between versions, so start it again.
@@ -141,14 +149,15 @@ mkdir -p "$CONF_DIR"
 if [[ ! -f "$ENV_FILE" ]]; then
     cat > "$ENV_FILE" <<CONF
 # Vigilon EDR agent settings. After editing: sudo systemctl restart vigilon-edr
-BACKEND_URL=${BACKEND_URL:-http://192.168.56.1:5000}
+BACKEND_URL=${BACKEND_URL:-http://xdr.vigilon.dev}
 EDR_MODEL_DIR=$AGENT_DIR/data/models/EDR/linux
 PROCESS_COLLECTOR=auditd
 ML_FIRST_MODE=true
 ML_EVENT_MIN_SCORE=0.70
 TELEMETRY_POLL_INTERVAL=0.25
-AUTO_RESPONSE_MODE=dry_run
+AUTO_RESPONSE_MODE=enforce
 EDR_API_KEY=$API_KEY
+CONSENT_ACCEPTED=$CONSENT
 CONF
     echo "Created $ENV_FILE"
 else
@@ -169,10 +178,21 @@ else
     if [[ -n "$SOURCE_DIR" ]]; then
         sed -i "s|^EDR_MODEL_DIR=.*|EDR_MODEL_DIR=$AGENT_DIR/data/models/EDR/linux|" "$ENV_FILE"
     fi
+    if [[ -n "$CONSENT" ]]; then
+        for setting in "AUTO_RESPONSE_MODE=enforce" "CONSENT_ACCEPTED=$CONSENT"; do name="${setting%%=*}"
+            if grep -q "^$name=" "$ENV_FILE"; then
+                sed -i "s|^$name=.*|$setting|" "$ENV_FILE"
+            else
+                echo "$setting" >> "$ENV_FILE"
+            fi
+        done
+        echo "Auto-response set to enforce (notice $CONSENT)"
+    fi
 fi
 # The file holds the API key: root only.
 chown root:root "$ENV_FILE"
 chmod 600 "$ENV_FILE"
+install -d -m 700 -o root -g root /var/vigilon-edr/quarantine
 
 cat > "$UNIT_FILE" <<UNIT
 [Unit]

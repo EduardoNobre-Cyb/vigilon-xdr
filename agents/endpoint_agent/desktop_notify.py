@@ -19,7 +19,9 @@ OWL_PNG = os.path.join(ASSETS, "vigilon-owl.png")
 
 APPS = {
     "sensor": {"app_id": "Vigilon.Sensor", "name": "Vigilon Sensor", "desktop_entry": "vigilon-sensor"},
-    "rampart": {"app_id": "Vigilon.Rampart", "name": "Vigilon Rampart", "desktop_entry": "vigilon-rampart"},
+    # Shows both Rampart (WAF) and EDR alerts from the VM, so the header just says "Vigilon".
+    # The key stays "rampart" so nothing else has to change.
+    "rampart": {"app_id": "Vigilon.Rampart", "name": "Vigilon", "desktop_entry": "vigilon-rampart"},
 }
 POWERSHELL_APP_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
 
@@ -151,11 +153,12 @@ class DesktopNotifier:
         action = data.get("auto_response_action")
         if kind == "file" and action:
             name = data.get("file_name") or os.path.basename(data.get("auto_response_file_path", "")) or "a file"
-            verb = "deleted" if action == "delete_and_kill" else "quarantined"
-            if self.mode == "enforce":
-                self._post("file", name, f"Vigilon: file {verb}", f"{name} was {verb} (score {score:.2f}).", hero="file", urgent=True)
+            if action == "quarantine_failed":
+                self._post("file", name, "Vigilon: dangerous file found", f"{name} looks like malware (score {score:.2f}) but couldn't be moved. Don't open it. Delete it or open the dashboard", hero="threat", urgent=True)
+            elif self.mode == "enforce":
+                self._post("file", name, "Vigilon: file quarantined", f"{name} was quarantined (score {score:.2f}), so it was moved somewhere safe. If you trust it, restore it from the dashboard.", hero="file", urgent=True)
             else:
-                self._post("file", name, f"Vigilon: would have {verb} a file", f"{name} (score {score:.2f}). Observe-only mode: the file was not touched.", hero="observe")
+                self._post("file", name, "Vigilon: would have quarantined a file", f"{name} (score {score:.2f}). Observe-only mode: the file was not touched.", hero="observe")
             return
 
         if event.get("severity") not in ("warning", "critical") or score < NOTIFY_MIN_SCORE:
