@@ -57,7 +57,7 @@ if [[ -n "$SOURCE_DIR" ]]; then
 
     if ! command -v python3 >/dev/null; then
         echo "python3 is missing. Installing it..."
-        apt-get update -qq && apt-get install -y python3
+        apt-get update -qq || true; apt-get install -y python3
     fi
 
     # The sensor needs scikit-learn 1.5.2 (the version the models were trained
@@ -77,7 +77,7 @@ if [[ -n "$SOURCE_DIR" ]]; then
     done
     if [[ -z "$PY_BIN" ]]; then
         echo "No supported Python found (need 3.9 to 3.13). Trying to install python3.13..."
-        apt-get update -qq && apt-get install -y python3.13 python3.13-venv || true
+        apt-get update -qq || true; apt-get install -y python3.13 python3.13-venv || true
         if command -v python3.13 >/dev/null && supported_python python3.13; then
             PY_BIN="$(command -v python3.13)"
         else
@@ -91,7 +91,7 @@ if [[ -n "$SOURCE_DIR" ]]; then
 
     if ! "$PY_BIN" -c "import venv, ensurepip" 2>/dev/null; then
         echo "python$PY_VER-venv is missing. Installing it..."
-        apt-get update -qq && { apt-get install -y "python$PY_VER-venv" || apt-get install -y python3-venv python3-pip; }
+        apt-get update -qq || true; { apt-get install -y "python$PY_VER-venv" || apt-get install -y python3-venv python3-pip; }
     fi
 
     mkdir -p "$AGENT_DIR"
@@ -224,7 +224,7 @@ echo "Wrote $UNIT_FILE"
 if grep -q '^PROCESS_COLLECTOR=auditd' "$ENV_FILE"; then
     if ! command -v augenrules >/dev/null; then
         echo "auditd is not installed. Installing it..."
-        if ! (apt-get update -qq && apt-get install -y auditd); then
+        if ! (apt-get update -qq || true; apt-get install -y auditd); then
             echo "Failed to install auditd. Please install it manually (sudo apt install auditd)." >&2
             exit 1
         fi
@@ -248,7 +248,7 @@ fi
 install -d -m 755 /var/lib/vigilon-edr/notify
 if ! command -v notify-send >/dev/null; then
     echo "notify-send is missing. Installing libnotify-bin..."
-    (apt-get update -qq && apt-get install -y libnotify-bin) \
+    (apt-get update -qq || true; apt-get install -y libnotify-bin) \
         || echo "Couldn't install libnotify-bin: desktop popups won't show." >&2
 fi
 
