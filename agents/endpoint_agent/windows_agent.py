@@ -32,7 +32,7 @@ from feature_extractor import ProcessFeatureExtractor, NetworkFeatureExtractor
 from static_feature_extractor import (
     StaticBinaryFeatureExtractor, get_feature_names,
     DocumentFeatureExtractor, get_doc_feature_names,
-    verify_authenticode,
+    verify_authenticode, AUTHENTICODE_ARGS,
 )
 from agents.endpoint_agent.windows_event_collector import SysmonProcessCollector
 from agents.endpoint_agent.desktop_notify import DesktopNotifier
@@ -401,6 +401,17 @@ FILE_SKIP_PATH_FRAGMENTS = {
 }
 
 AUTHENTICODE_DAMPEN_FACTOR = 0.4
+
+# The sensor's own helper commands: the signature check and the popup (desktop_notify.py).
+# Matched on the WHOLE command line, so malware can't get skipped by including this text.
+OWN_COMMAND_LINES = {
+    subprocess.list2cmdline(AUTHENTICODE_ARGS).lower(),
+    subprocess.list2cmdline([
+        "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+        "-ExecutionPolicy", "Bypass", "-File",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows_toast.ps1"),
+    ]).lower(),
+}
 
 FILE_ACTION_ADDED = 1
 FILE_ACTION_RENAMED_NEW = 5
@@ -918,7 +929,7 @@ class WindowsEndpointAgent:
 
     def score_process_event(self, event_data: Dict) -> Dict:
         cmd = (event_data.get("command_line") or "").lower()
-        if "get-authenticodesignature" in cmd:
+        if cmd.strip() in OWN_COMMAND_LINES:
             return {
                 "event_type": "process",
                 "event_subtype": "process_create",

@@ -58,6 +58,16 @@ if (-not $Python) {
 if ($Python -like "*\WindowsApps\*") {
     throw "$Python is the Microsoft Store shortcut, which SYSTEM can't run. Install Python from python.org, or pass -Python C:\path\to\python.exe"
 }
+# Chocolatey (and scoop, pyenv-win) put a "shim" python.exe on PATH that starts the real one.
+# A shim always opens a console window and has no pythonw.exe next to it, so the popup helper
+# would run in a visible console. Ask Python for its real install folder and use the python.exe
+# there. (sys.executable doesn't work: the Chocolatey shim passes its own path on, so Python
+# reports the shim. sys.base_exec_prefix comes from where Python's own DLL is, e.g. C:\Python313.)
+$realHome = & $Python -c "import sys; print(sys.base_exec_prefix)" 2>$null | Select-Object -First 1
+if ($realHome) {
+    $realPython = Join-Path $realHome.Trim() "python.exe"
+    if (Test-Path $realPython) { $Python = $realPython }
+}
 Write-Host "Using Python: $Python"
 
 $sysmon = Get-Service -Name Sysmon64, Sysmon -ErrorAction SilentlyContinue | Select-Object -First 1

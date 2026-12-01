@@ -601,21 +601,28 @@ TRUSTED_PUBLISHERS = {
     "realtek semiconductor corp.",
 }
 
+# The file path is never pasted into the command text: it goes in through an environment
+# variable. Windows file names can contain $( ), which PowerShell runs as code inside a "..."
+# string, and this check runs as SYSTEM. -LiteralPath also stops [ ] * ? acting as wildcards.
+# windows_agent.py matches this exact command to recognise the sensor's own check.
+AUTHENTICODE_PS = (
+    'Get-AuthenticodeSignature -LiteralPath $env:VIGILON_SIG_PATH'
+    ' | Select-Object Status,'
+    ' @{N="CN";E={($_.SignerCertificate.Subject -split ",")[0] -replace "CN=",""}}'
+    ' | ConvertTo-Json'
+)
+AUTHENTICODE_ARGS = ["powershell", "-NoProfile", "-NonInteractive", "-Command", AUTHENTICODE_PS]
+
 def verify_authenticode(file_path: str) -> dict:
     result = {"signed": False, "valid": False, "trusted": False, "publisher": ""}
 
     if os.name == "nt":
         try:
             import subprocess
-            cmd = (
-                f'Get-AuthenticodeSignature "{file_path}"'
-                f' | Select-Object Status,'
-                f' @{{N="CN";E={{($_.SignerCertificate.Subject -split ",")[0] -replace "CN=",""}}}}'
-                f' | ConvertTo-Json'
-            )
             out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", cmd],
-                capture_output=True, text=True, timeout=10
+                AUTHENTICODE_ARGS,
+                capture_output=True, text=True, timeout=10,
+                env={**os.environ, "VIGILON_SIG_PATH": file_path},
             )
             if out.returncode == 0 and out.stdout.strip():
                 import json
