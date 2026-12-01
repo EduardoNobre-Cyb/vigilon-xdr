@@ -296,18 +296,19 @@ class InstallerApp(tk.Tk):
         notice.config(state="disabled")
 
         self.agree = tk.BooleanVar(value=False)
-        tk.Checkbutton(self.body, text="I have this and agree", variable=self.agree, command=lambda: self.set_primary_enabled(self.agree.get()), bg=WINDOW_BG, fg=FG, selectcolor=INPUT_BG, activebackground=WINDOW_BG, activeforeground=FG, highlightthickness=0, bd=0, font=self.f_body, cursor="hand2").pack(anchor="w", pady=(10, 8))
+        tk.Checkbutton(self.body, text="I have read this and agree", variable=self.agree, command=lambda: self.set_primary_enabled(self.agree.get()), bg=WINDOW_BG, fg=FG, selectcolor=INPUT_BG, activebackground=WINDOW_BG, activeforeground=FG, highlightthickness=0, bd=0, font=self.f_body, cursor="hand2").pack(anchor="w", pady=(10, 8))
 
-        buttons = tk.frame(self.body, bg=WINDOW_BG)
+        buttons = tk.Frame(self.body, bg=WINDOW_BG)
         buttons.pack(fill="x")
         self.secondary_button(buttons, "Decline", self.on_decline).pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.primary = self.primary_button(buttons, "Accept and continue", self.on_accept)
         self.primary.pack(side="left", fill="x", expand=True, padx=(6, 0))
         self.set_primary_enabled(False)
 
     def on_accept(self):
         if not self.agree.get():
             return
-        self.consent = f"v{CONSENT_VERSION}@{time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())}"
+        self.consent = f"v{CONSENT_VERSION}@{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}"
         self.show_connect()
 
     def on_decline(self):
