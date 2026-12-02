@@ -49,6 +49,26 @@ def _get_real_db_session():
 
     raise TypeError("Database factory did not return a SQLAlchemy session or a valid session context manager")
 
+def _memory_program(event_data: Dict) -> str:
+    return str(event_data.get("image_path") or event_data.get("process_name") or "").lower()
+
+def _memory_already_classified(db, agent_row_id, since, event_data: Dict) -> bool:
+    program = _memory_program(event_data)
+    if not program:
+        return False
+
+    recent = (
+        db.query(TelemetryEvent.event_data)
+        .join(ThreatClassification, ThreatClassification.telemetry_event_id == TelemetryEvent.id)
+        .filter(
+            ThreatClassification.agent_id == agent_row_id,
+            ThreatClassification.timestamp >= since,
+            TelemetryEvent.event_type == "memory",
+        )
+        .all()
+    )
+    return any(_memory_program(row[0] or {}) == program for row in recent)
+
 def tenant_room(owner_id) -> str:
     return f"{TENANT_ROOM_PREFIX}{owner_id}"
 
@@ -291,6 +311,7 @@ def register_agent_handlers(socketio, get_db_session):
                         classifier = ThreatClassificationAgent()
 
                         dedup_window = datetime.now(timezone.utc) - timedelta(minutes=5)
+                        repeated_memory = set()
 
                         for event, telemetry_id in high_conf_events:
                             event_data = event.get("data") or event.get("event_data", {})
@@ -302,8 +323,11 @@ def register_agent_handlers(socketio, get_db_session):
                                 dedup_key = str(event_data.get("dest_port") or "")
                             elif event_type == "file":
                                 dedup_key = event_data.get("file_hash") or event_data.get("file_name") or ""
-                            elif event_type == "memory":
-                                dedup_key = f"{event_data.get('pid', '')}:{event_data.get('region_base', '')}"
+                            elif event_type == "memory" and _memory_already_classified(analysis_db, agent_row_id, dedup_window, event_data):
+                                repeated_memory.add(telemetry_id)
+                                logger.info("Dedup: skipping memory %s (already classified within 5 min)", _memory_program(event_data))
+                                continue
+                                
                             else:
                                 dedup_key = ""
 
@@ -326,8 +350,6 @@ def register_agent_handlers(socketio, get_db_session):
                                         existing_key = str(existing_data.get("dest_port") or "")
                                     elif event_type == "file":
                                         existing_key = existing_data.get("file_hash") or existing_data.get("file_name") or ""
-                                    elif event_type == "memory":
-                                        existing_key = f"{existing_data.get('pid', '')}:{existing_data.get('region_base', '')}"
                                     else:
                                         existing_key = ""
                                     if existing_key == dedup_key:
@@ -378,7 +400,12 @@ def register_agent_handlers(socketio, get_db_session):
                                 ))
 
                         analysis_db.commit()
-                        logger.info(f"Classified {len(high_conf_events)} events")
+                        logger.info(f"Classified {len(high_conf_events) - len(repeated_memory)} events")
+
+                        high_conf_events = [
+                            (e, telemetry_id) for e, telemetry_id in high_conf_events if telemetry_id not in repeated_memory
+                        ]
+
 
                         for event, telemetry_id in high_conf_events:
                             confidence = _coerce_confidence(event.get("malware_confidence") or event.get("network_risk_score", 0))
@@ -749,8 +776,11 @@ def _build_threat_description(event: Dict, hostname: str, confidence: float) -> 
         description = (
             f"Memory anomaly alert ({confidence_value:.2%}) on {hostname}: "
             f"Process '{event_data.get('process_name')}' (PID {event_data.get('pid')}) "
-            f"has an RWX region at {event_data.get('region_base')} "
-            f"({event_data.get('region_size', 0)} bytes). "
+            f"has {event_data.get('region_count', 1)} RWX region(s), "
+            f"{event_data.get('total_rwx_size') or event_data.get('region_size', 0)} bytes in total, "
+            f"largest at {event_data.get('region_base')}. "
+            f"Path: {event_data.get('image_path') or 'unknown'}. "
+            f"Reason: {event_data.get('verdict_reason') or 'RWX memory'}. "
             f"Backing: {event_data.get('backing_file', 'private')}"
         )
 

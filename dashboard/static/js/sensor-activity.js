@@ -186,6 +186,11 @@ function formatTelemetryDesc(ev) {
         const backing = inner.backing_file || "";
         const sizeKB = size ? ` ${(size / 1024).toFixed(0)}KB` : "";
         const backShort = backing && backing !== "none (private)" ? ` [${backing.split("\\").pop()}]` : "";
+        if (inner.region_count) {
+            const totalKB = ((inner.total_rwx_size || 0) / 1024).toFixed(0);
+            const signer = inner.authenticode_publisher ? `, signed by ${inner.authenticode_publisher}` : "";
+            return escapeHtml(`Memory: ${proc} PID=${pid} ${inner.region_count} RWX region(s), ${totalKB}KB${signer}`);
+        }
         return escapeHtml(`Memory: ${proc} PID=${pid} RWX at ${base}${sizeKB}${backShort}`);
     }
 

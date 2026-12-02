@@ -4,6 +4,8 @@ flask-cors==6.0.2
 flask-socketio==5.6.0
 flask-jwt-extended==4.7.1
 flask-mail==0.10.0
+gunicorn==27.0.1
+simple-websocket==1.1.0
 
 # Databases and Messaging
 sqlalchemy==2.0.46

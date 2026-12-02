@@ -45,7 +45,7 @@ except ImportError:
     HAS_WIN32FILE = False
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:5000")
-AGENT_VERSION = "2.0.0"
+AGENT_VERSION = "2.0.1"
 TELEMETRY_BATCH_SIZE = 50
 TELEMETRY_BATCH_TIMEOUT = 5
 CONFIDENCE_THRESHOLD_SEND = 0.0
@@ -647,6 +647,42 @@ MEMORY_KNOWN_JIT_PROCESSES = {
     "sppextcomobj.exe", "searchprotocolhost.exe",
 }
 
+MEMORY_SCORE_ALERT = 0.95
+MEMORY_SCORE_SIGNED = 0.35
+
+
+_WINDOWS_DIR = os.environ.get("SystemRoot", r"C:\Windows").lower().rstrip("\\") + "\\"
+_WINDOWS_TEMP = _WINDOWS_DIR + "temp\\"
+_PROGRAM_DIRS = tuple(
+    os.environ.get(var, default).lower().rstrip("\\") + "\\"
+    for var, default in [
+        ("ProgramFiles", r"C:\Program Files"),
+        ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+    ]
+)
+
+def judge_rwx_process(proc_name: str, image_path: str, check_signature) -> Tuple[Optional[float], str, str]:
+    path = (image_path or "").lower()
+    in_windows = path.startswith(_WINDOWS_DIR) and not path.startswith(_WINDOWS_TEMP)
+    in_program_files = path.startswith(_PROGRAM_DIRS)
+    known_jit = proc_name.lower() in MEMORY_KNOWN_JIT_PROCESSES
+
+    if known_jit and (in_windows or in_program_files):
+        return None, "Known JIT program", ""
+
+    if in_windows:
+        return MEMORY_SCORE_ALERT, "Windows program that should not use RWX memory", ""
+
+    auth = check_signature(image_path) if image_path else {"valid": False, "publisher": ""}
+    publisher = auth.get("publisher", "")
+    if not auth.get("valid"):
+        return MEMORY_SCORE_ALERT, "program has no valid signature", ""
+    if publisher == "microsoft windows":
+        return MEMORY_SCORE_ALERT, "Windows program running outside the Windows folder", publisher
+    if known_jit:
+        return None, "Known JIT program", publisher
+    return MEMORY_SCORE_SIGNED, "signed program, RWX is probably JIT", publisher
+
 class _MEM_BASIC_INFO(ctypes.Structure):
     _fields_ = [
         ("BaseAddress", ctypes.c_void_p),
@@ -676,8 +712,9 @@ _mem_GetMappedFileNameW.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_wchar_p
 class MemoryAnomalyMonitor:
     def __init__(self):
         self._stop = threading.Event()
-        self._findings_queue = []
-        self._seen_findings = set()
+        self._findings_queue = deque()
+        self._reported = set()          # (pid, start time) of programs already reported
+        self._signature_cache = {}      # (path, modified time, size) -> signature result
         self._thread = threading.Thread(target=self._scan_loop, daemon=True)
         self._thread.start()
         logger.info("MemoryAnomalyMonitor started (interval=%ds)", MEMORY_SCAN_INTERVAL)
@@ -691,76 +728,110 @@ class MemoryAnomalyMonitor:
             self._stop.wait(MEMORY_SCAN_INTERVAL)
 
     def _run_full_scan(self):
-        for proc in psutil.process_iter(["pid", "name"]):
+        running = set()
+        for proc in psutil.process_iter(["pid", "name", "create_time"]):
             if self._stop.is_set():
-                break
+                return
+            pid = proc.info["pid"]
+            name = proc.info["name"] or "unknown"
+            # Windows reuses PIDs, so the start time is needed to identify one process.
+            key = (pid, proc.info["create_time"])
+            running.add(key)
+            if name.lower() in MEMORY_SKIP_PROCESSES or key in self._reported:
+                continue
             try:
-                pid = proc.info["pid"]
-                name = (proc.info["name"] or "").lower()
-                if name in MEMORY_SKIP_PROCESSES:
-                    continue
-                self._scan_process(pid, proc.info["name"] or "unknown")
+                self._scan_process(proc, pid, name, key)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
+            except Exception as e:
+                logger.debug("Memory scan error PID %s: %s", pid, e)
+        # Forget programs that have closed, so this set can't grow forever.
+        self._reported &= running
 
-    def _scan_process(self, pid: int, proc_name: str):
-        is_jit = proc_name.lower() in MEMORY_KNOWN_JIT_PROCESSES
+    def _scan_process(self, proc, pid: int, proc_name: str, key: tuple):
+        regions = self._find_rwx_regions(pid)
+        if not regions:
+            return
 
+        try:
+            image_path = proc.exe() or ""
+        except psutil.AccessDenied:
+            image_path = ""
+
+        score, reason, publisher = judge_rwx_process(proc_name, image_path, self._check_signature)
+        self._reported.add(key)
+        if score is None:
+            return
+
+        # One event for the whole process. The largest region represents it.
+        base, size, backing = max(regions, key=lambda region: region[1])
+        total_size = sum(region[1] for region in regions)
+        is_alert = score > CONFIDENCE_THRESHOLD_ALERT
+
+        self._findings_queue.append({
+            "event_type": "memory",
+            "event_subtype": "rwx_region",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "severity": "critical" if is_alert else "info",
+            "malware_confidence": score,
+            "data": {
+                "pid": pid,
+                "process_name": proc_name,
+                "image_path": image_path,
+                "finding_type": "rwx_region",
+                "region_base": hex(base),
+                "region_size": size,
+                "region_count": len(regions),
+                "total_rwx_size": total_size,
+                "protection": "EXECUTE_READWRITE",
+                "backing_file": backing or "none (private)",
+                "authenticode_publisher": publisher,
+                "verdict_reason": reason,
+            },
+        })
+        logger.log(
+            logging.WARNING if is_alert else logging.INFO,
+            "MEMORY %s: %s PID=%d regions=%d total=%d score=%.2f publisher=%r reason=%s path=%s",
+            "ALERT" if is_alert else "INFO",
+            proc_name, pid, len(regions), total_size, score, publisher, reason, image_path,
+        )
+
+    def _find_rwx_regions(self, pid: int) -> List[Tuple[int, int, str]]:
+        """Walk the memory of one process and return (address, size, backing file) per RWX region."""
+        regions = []
         handle = _mem_OpenProcess(_MEM_SCAN_PROCESS_QUERY | _MEM_SCAN_PROCESS_VM_READ, False, pid)
         if not handle:
-            return
+            return regions
 
         try:
             address = 0
             mbi = _MEM_BASIC_INFO()
-
-            while True:
+            while address < 0x7FFFFFFFFFFF:
                 ret = _mem_VirtualQueryEx(handle, ctypes.c_void_p(address), ctypes.byref(mbi), ctypes.sizeof(mbi))
                 if not ret:
                     break
-
-                prot = mbi.Protect & 0xFF
-                is_committed = mbi.State == _MEM_SCAN_MEM_COMMIT
-                is_rwx = prot in _MEM_SCAN_RWX_FLAGS
-
-                if is_committed and is_rwx and not is_jit:
-                    region_base = hex(mbi.BaseAddress) if mbi.BaseAddress else hex(address)
-
-                    finding_key = f"{pid}:{region_base}"
-                    if finding_key not in self._seen_findings:
-                        self._seen_findings.add(finding_key)
-
-                        backing = self._get_backing(handle, mbi.BaseAddress or address)
-
-                        self._findings_queue.append({
-                            "event_type": "memory",
-                            "event_subtype": "rwx_region",
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                            "severity": "critical",
-                            "malware_confidence": 0.95,
-                            "data": {
-                                "pid": pid,
-                                "process_name": proc_name,
-                                "finding_type": "rwx_region",
-                                "region_base": region_base,
-                                "region_size": mbi.RegionSize,
-                                "protection": "EXECUTE_READWRITE",
-                                "backing_file": backing or "none (private)",
-                            },
-                        })
-                        logger.warning(
-                            "MEMORY ALERT: %s PID=%d RWX region at %s size=%d backing=%s",
-                            proc_name, pid, region_base, mbi.RegionSize, backing or "private"
-                        )
-
-                address = (mbi.BaseAddress or address) + mbi.RegionSize
-                if address >= 0x7FFFFFFFFFFF:
-                    break
-
-        except Exception as e:
-            logger.debug("Memory scan error PID %d: %s", pid, e)
+                base = mbi.BaseAddress or address
+                if mbi.State == _MEM_SCAN_MEM_COMMIT and (mbi.Protect & 0xFF) in _MEM_SCAN_RWX_FLAGS:
+                    regions.append((base, mbi.RegionSize, self._get_backing(handle, base)))
+                address = base + mbi.RegionSize
         finally:
             _mem_CloseHandle(handle)
+        return regions
+
+    def _check_signature(self, image_path: str) -> dict:
+        try:
+            info = os.stat(image_path)
+        except OSError:
+            return {"valid": False, "publisher": ""}
+
+        cache_key = (image_path.lower(), info.st_mtime_ns, info.st_size)
+        if cache_key not in self._signature_cache:
+            auth = verify_authenticode(image_path)
+            if not auth["valid"]:
+                # A PowerShell timeout looks the same as "unsigned", so check once more.
+                auth = verify_authenticode(image_path)
+            self._signature_cache[cache_key] = auth
+        return self._signature_cache[cache_key]
 
     @staticmethod
     def _get_backing(handle, addr: int) -> str:
@@ -769,13 +840,13 @@ class MemoryAnomalyMonitor:
         return buf.value if length > 0 else ""
 
     def poll(self) -> list:
-        events = list(self._findings_queue)
-        self._findings_queue.clear()
+        events = []
+        while self._findings_queue:
+            events.append(self._findings_queue.popleft())
         return events
 
     def stop(self):
         self._stop.set()
-        self._seen_findings.clear()
             
     
 class WindowsEndpointAgent:

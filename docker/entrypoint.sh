@@ -34,4 +34,4 @@ nltk.download("omw-1.4", quiet=True)
 PY
 
 echo "[entrypoint] Starting dashboard"
-exec python -m dashboard.app
+exec gunicorn -c gunicorn.conf.py dashboard.app:app
