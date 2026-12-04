@@ -3,7 +3,7 @@ from flask_socketio import SocketIO, emit, join_room
 from flask_cors import CORS
 import os
 import secrets
-from flask import request, redirect, url_for
+from flask import g, request, redirect, url_for
 from shared.communication.message_bus import message_bus
 from data.models.models import (
     Asset,
@@ -59,7 +59,7 @@ import subprocess
 import time
 import atexit
 from sqlalchemy.orm.attributes import flag_modified
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from apscheduler.schedulers.background import BackgroundScheduler
 from contextlib import contextmanager
 import geoip2.database
@@ -294,6 +294,17 @@ def staff_required(f):
         return f(*args, **kwargs)
 
     return decorated
+
+def request_session():
+    """A database session that closes by itself when the request ends."""
+    session = get_session()
+    g.setdefault("request_sessions", []).append(session)
+    return session
+
+@app.teardown_appcontext
+def close_request_sessions(error):
+    for session in g.pop("request_sessions", []):
+        session.close()
 
 def tenant_filter():
     if is_tenant():
@@ -1116,7 +1127,7 @@ def get_model(model_id):
     """Get single model by ID"""
     try:
 
-        session = get_session()
+        session = request_session()
         model = session.query(Model).filter_by(id=model_id).first()
 
         if not model:
@@ -1324,7 +1335,7 @@ def deploy_model(model_id):
 @app.route("/api/edr-agents", methods=["GET"])
 @login_required
 def get_edr_agents():
-    session = get_session()
+    session = request_session()
 
     agents = scoped_agents(session).all()
     # Key labels ("Amy's Laptop") by key id, fetched once, to name sensors in the UI
@@ -1393,7 +1404,7 @@ def _edr_event_severity(event):
 @app.route("/api/edr-agents/<agent_id>/telemetry", methods=["GET"])
 @login_required
 def get_edr_agent_telemetry(agent_id):
-    session = get_session()
+    session = request_session()
 
     limit = request.args.get("limit", 100, type=int)
     event_type = request.args.get("event_type", None)
@@ -1424,7 +1435,7 @@ def get_edr_agent_telemetry(agent_id):
 @login_required
 def dispatch_edr_agent_action(agent_id):
     """Dispatch an action to EDR endpoint agent"""
-    session = get_session()
+    session = request_session()
 
     data = request.get_json()
     action_type = data.get("action_type")
@@ -1450,7 +1461,7 @@ def dispatch_edr_agent_action(agent_id):
 @login_required
 def get_edr_agent_actions(agent_id):
     """Get action history/status for EDR endpoint agent"""
-    session = get_session()
+    session = request_session()
 
     agent = visible_agent(session, agent_id)
     if not agent:
@@ -1541,7 +1552,7 @@ def get_edr_detections():
 @login_required
 def get_edr_summary():
     """Get 24h EDR telemetry and detection summary counts."""
-    session = get_session()
+    session = request_session()
 
     hours = request.args.get("hours", 24, type=int)
     min_confidence = request.args.get("min_confidence", 0.45, type=float)
@@ -1558,19 +1569,15 @@ def get_edr_summary():
         owned_ids = [a.id for a in scoped_agents(session).all()]
         threat_query = threat_query.filter(ThreatClassification.agent_id.in_(owned_ids))
 
-    telemetry_threats = [
-        classification
-        for classification in threat_query.order_by(ThreatClassification.timestamp.desc()).all()
-        if _classification_origin(classification) == "edr_telemetry"
-    ]
-
     total_events = event_query.count()
 
-    high_conf_detections = sum(
-        1
-        for classification in telemetry_threats
-        if float(classification.ensemble_confidence or 0) >= min_confidence
-    )
+    high_conf_detections = threat_query.filter(
+        or_(
+            and_(ThreatClassification.asset_id.is_(None), ThreatClassification.vulnerability_id.is_(None)),
+            ThreatClassification.telemetry_event_id.isnot(None),
+        ),
+        func.coalesce(ThreatClassification.ensemble_confidence, 0) >= min_confidence,
+    ).count()
 
     return jsonify({
         "hours": hours,
@@ -1583,7 +1590,7 @@ def get_edr_summary():
 @login_required
 def search_edr_telemety():
     """Cross-endpoint EDR telemetry search"""
-    session = get_session()
+    session = request_session()
 
     data = request.get_json()
     event_type = data.get("event_type")
@@ -2721,7 +2728,7 @@ def get_response_actions():
 @app.route("/api/quarantine", methods=["GET"])
 @login_required
 def list_quarantined_files():
-    session = get_session()
+    session = request_session()
     events = (
         session.query(TelemetryEvent, Agent)
         .join(Agent, TelemetryEvent.agent_id == Agent.id)
@@ -2764,7 +2771,7 @@ def restore_quarantined_file():
     if not event_id:
         return jsonify({"error": "Missing event id"}), 400
 
-    session = get_session()
+    session = request_session()
     event = session.query(TelemetryEvent).filter_by(id=event_id).first()
     if not event:
         return jsonify({"error": "Quarantine event not found"}), 404
@@ -2796,7 +2803,7 @@ def delete_quarantined_file():
     if not event_id:
         return jsonify({"error": "Quarantine event not found"}), 404
 
-    session = get_session()
+    session = request_session()
     event = session.query(TelemetryEvent).filter_by(id=event_id).first()
     if not event:
         return jsonify({"error": "Quarantine event not found"}), 404

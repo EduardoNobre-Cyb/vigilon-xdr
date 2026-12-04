@@ -44,8 +44,8 @@ else:
     # For PostgreSQL/MySQL: use larger pool with better connection management
     engine = create_engine(
         DATABASE_URL,
-        pool_size=50,  # More connections in pool
-        max_overflow=100,  # Allow many overflow connections
+        pool_size=20,
+        max_overflow=40,  # 60 in total: Postgres allows 100, shared with the other agents
         pool_pre_ping=True,  # Verify connections before using
         pool_recycle=1800,  # Recycle connections every 30 minutes
         echo_pool=True,  # Log pool events for debugging
