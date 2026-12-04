@@ -579,6 +579,35 @@ def get_doc_feature_names() -> list:
     names += [f"byte_{i:03d}" for i in range(256)]
     return names
 
+DOC_PASSIVE_MAX_SCORE = 0.35
+
+_OFFICE_ACTIVE_PARTS = ("vbaproject", "activex", "macrosheet", "oleobject", "embeddings/")
+_RELATIONSHIP = re.compile(r"<(?:\w+:)?Relationship\b[^>]*>")
+_DDE = re.compile(rb"DDEAUTO|<ddeLink|instrText[^>]*>\s*DDE\b")
+
+def office_has_active_content(path: str) -> bool:
+    try:
+        with zipfile.ZipFile(path) as zf:
+            infos = zf.infolist()
+            if sum(info.file_size for info in infos) > 300_000_000:
+                return True
+            for info in infos:
+                name = info.filename.lower()
+                if any(part in name for part in _OFFICE_ACTIVE_PARTS):
+                    return True
+                if name.endswith(".rels"):
+                    text = zf.read(info).decode("utf-8", errors="replace")
+                    for tag in _RELATIONSHIP.findall(text):
+                        if "/afchunk" in tag.lower():
+                            return True
+                        if re.search(r"""TargetMode\s*=\s*["']External""", tag) and "/hyperlink" not in tag:
+                            return True
+                elif name.endswith(".xml") and _DDE.search(zf.read(info)):
+                    return True
+    except Exception:
+        return True
+    return False
+
 TRUSTED_PUBLISHERS = {
     "microsoft corporation",
     "microsoft windows",

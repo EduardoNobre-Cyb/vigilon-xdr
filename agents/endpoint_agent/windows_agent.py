@@ -1,4 +1,5 @@
 import os
+import re
 import winreg
 import sys
 import json
@@ -32,10 +33,12 @@ from feature_extractor import ProcessFeatureExtractor, NetworkFeatureExtractor
 from static_feature_extractor import (
     StaticBinaryFeatureExtractor, get_feature_names,
     DocumentFeatureExtractor, get_doc_feature_names,
+    office_has_active_content, DOC_PASSIVE_MAX_SCORE,
     verify_authenticode, AUTHENTICODE_ARGS,
 )
 from agents.endpoint_agent.windows_event_collector import SysmonProcessCollector
 from agents.endpoint_agent.desktop_notify import DesktopNotifier
+from agents.endpoint_agent.self_update import UpdateManager
 
 try:
     import win32file
@@ -45,8 +48,9 @@ except ImportError:
     HAS_WIN32FILE = False
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:5000")
-AGENT_VERSION = "2.0.1"
+AGENT_VERSION = "2.0.2"
 TELEMETRY_BATCH_SIZE = 50
+TELEMETRY_BUFFER_MAX = 5000
 TELEMETRY_BATCH_TIMEOUT = 5
 CONFIDENCE_THRESHOLD_SEND = 0.0
 CONFIDENCE_THRESHOLD_ALERT = 0.70
@@ -54,7 +58,7 @@ CONFIDENCE_THRESHOLD_AUTO_RESPONSE = 0.95
 AUTO_RESPONSE_MODE = os.getenv("AUTO_RESPONSE_MODE", "dry_run").lower()
 #AUTO_RESPONSE_KILL_THRESHOLD = 0.95
 AUTO_RESPONSE_QUARANTINE_THRESHOLD = 0.75
-QUARANTINE_DIR_WINDOWS = r"C:\ProgramData\Vigilon EDR\Quarantine"
+QUARANTINE_DIR_WINDOWS = r"C:\ProgramData\Vigilon EDR\quarantine"
 PROCESS_COLLECTOR = os.getenv("PROCESS_COLLECTOR", "polling").lower()
 HEARTBEAT_INTERVAL = 30
 EDR_API_KEY = os.getenv("EDR_API_KEY", "").strip()
@@ -416,13 +420,52 @@ OWN_COMMAND_LINES = {
 FILE_ACTION_ADDED = 1
 FILE_ACTION_RENAMED_NEW = 5
 
+FILE_SETTLE_SECONDS = 2
+FILE_SETTLE_MAX_WAIT = 30
+
+def in_quarantine(file_path: str) -> bool:
+    return file_path.lower().startswith(QUARANTINE_DIR_WINDOWS.lower() + os.sep)
+
+def elf_type(file_path: str) -> int:
+    try:
+        with open(file_path, "rb") as fh:
+            header = fh.read(18)
+    except OSError:
+        return 0
+    if len(header) < 18 or header[:4] != b"\x7fELF":
+        return 0
+    return int.from_bytes(header[16:18], "big" if header[5] == 2 else "little")
+
+def original_name(entry: str) -> str:
+    return re.sub(r"^(?:\d{10}_)+", "", entry)
+
+def find_in_quarantine(folder: str, file_name: str) -> Optional[str]:
+    if not file_name or not os.path.isdir(folder):
+        return None
+
+    entries = os.listdir(folder)
+    matches = [e for e in entries if e == file_name]
+    if not matches:
+        matches = [e for e in entries if original_name(e) == original_name(file_name)]
+    if not matches:
+        return None
+    return max((os.path.join(folder, e) for e in matches), key=os.path.getmtime)
+
+def free_path(path: str) -> str:
+    base, ext = os.path.splitext(path)
+    candidate, number = path, 1
+    while os.path.exists(candidate):
+        candidate = f"{base} (restored {number}){ext}"
+        number += 1
+    return candidate
 
 class FileMonitor:
     def __init__(self, ml_manager: MLModelManager):
         self.ml_manager = ml_manager
         self.scanned_paths = set()
         self.dir_handles = {}
-        self.pending_events = []
+        self.pending_events = deque()
+        self.waiting = {}
         self._monitor_thread = None
         self._stop = threading.Event()
 
@@ -467,14 +510,45 @@ class FileMonitor:
             except Exception as e:
                 break
 
+    def _take_settled_paths(self) -> list:
+        now = time.time()
+        while self.pending_events:
+            path = self.pending_events.popleft()
+            if path not in self.scanned_paths and path not in self.waiting and not in_quarantine(path):
+                self.waiting[path] = {"first": now, "changed": now, "state": None}
+
+        ready = []
+        for path, info in list(self.waiting.items()):
+            try:
+                stat = os.stat(path)
+                if not os.path.isfile(path):
+                    raise FileNotFoundError(path)
+            except OSError:
+                del self.waiting[path]
+                continue
+
+            state = (stat.st_size, stat.st_mtime_ns)
+            if state != info["state"]:
+                info["state"] = state
+                info["changed"] = now
+
+            settled = now - info["changed"] >= FILE_SETTLE_SECONDS
+            if settled:
+                try:
+                    with open(path, "rb"):
+                        pass
+                except OSError:
+                    settled = False
+
+            if settled or now - info["first"] >= FILE_SETTLE_MAX_WAIT:
+                del self.waiting[path]
+                ready.append(path)
+        return ready
+
     def poll(self) -> list:
         events = []
-        paths_to_scan = list(self.pending_events)
-        self.pending_events.clear()
 
-        for file_path in paths_to_scan:
-            if file_path in self.scanned_paths:
-                continue
+        for file_path in self._take_settled_paths():
             self.scanned_paths.add(file_path)
 
             if not os.path.isfile(file_path):
@@ -497,6 +571,10 @@ class FileMonitor:
             if file_size < FILE_SCAN_MIN_SIZE or file_size > FILE_SCAN_MAX_SIZE:
                 continue
 
+            elf_kind = elf_type(file_path)
+            if elf_kind == 1:
+                continue
+
             score, features = self.ml_manager.score_file(file_path)
             is_document = False
             if score is None:
@@ -504,10 +582,15 @@ class FileMonitor:
                 is_document = True
             if score is None:
                 continue
+            if is_document and score > DOC_PASSIVE_MAX_SCORE and not office_has_active_content(file_path):
+                logger.info("Office file with nothing active inside: %s model=%.2f", file_path, score)
+                score = DOC_PASSIVE_MAX_SCORE
 
             auth_info = {"signed": False, "valid": False, "trusted": False, "publisher": ""}
             if not is_document and score >= 0.3:
                 auth_info = verify_authenticode(file_path)
+                if not auth_info["valid"] and score >= CONFIDENCE_THRESHOLD_ALERT:
+                    auth_info = verify_authenticode(file_path)
                 if auth_info["trusted"]:
                     original_score = score
                     score = score * AUTHENTICODE_DAMPEN_FACTOR
@@ -556,7 +639,8 @@ class FileMonitor:
 
             response_action = None
             if AUTO_RESPONSE_MODE in ("dry_run", "enforce"):
-                if score >= AUTO_RESPONSE_QUARANTINE_THRESHOLD:
+                can_quarantine = not is_document and elf_kind == 0
+                if can_quarantine and score >= AUTO_RESPONSE_QUARANTINE_THRESHOLD:
                     response_action = "quarantine_file"
                 #elif score >= AUTO_RESPONSE_KILL_THRESHOLD:
                 #    response_action = "delete_and_kill"
@@ -644,15 +728,17 @@ MEMORY_KNOWN_JIT_PROCESSES = {
     "searchhost.exe", "startmenuexperiencehost.exe", "searchfilterhost.exe",
     "textinputhost.exe", "widgetservice.exe", "dllhost.exe", "smartscreen.exe", 
     "windowsterminal.exe", "dwm.exe", "shellhost.exe", "crossdeviceresume.exe", 
-    "sppextcomobj.exe", "searchprotocolhost.exe",
+    "sppextcomobj.exe", "searchprotocolhost.exe", "lockapp.exe", "audiodg.exe",
 }
 
 MEMORY_SCORE_ALERT = 0.95
 MEMORY_SCORE_SIGNED = 0.35
+RUNTIMEBROKER_SMALL_RWX = 65536
 
 
 _WINDOWS_DIR = os.environ.get("SystemRoot", r"C:\Windows").lower().rstrip("\\") + "\\"
 _WINDOWS_TEMP = _WINDOWS_DIR + "temp\\"
+_DRIVER_STORE = _WINDOWS_DIR + "system32\\driverstore\\filerepository\\"
 _PROGRAM_DIRS = tuple(
     os.environ.get(var, default).lower().rstrip("\\") + "\\"
     for var, default in [
@@ -663,7 +749,7 @@ _PROGRAM_DIRS = tuple(
 
 def judge_rwx_process(proc_name: str, image_path: str, check_signature) -> Tuple[Optional[float], str, str]:
     path = (image_path or "").lower()
-    in_windows = path.startswith(_WINDOWS_DIR) and not path.startswith(_WINDOWS_TEMP)
+    in_windows = path.startswith(_WINDOWS_DIR) and not path.startswith((_WINDOWS_TEMP, _DRIVER_STORE))
     in_program_files = path.startswith(_PROGRAM_DIRS)
     known_jit = proc_name.lower() in MEMORY_KNOWN_JIT_PROCESSES
 
@@ -758,6 +844,13 @@ class MemoryAnomalyMonitor:
         except psutil.AccessDenied:
             image_path = ""
 
+        total_size = sum(region[1] for region in regions)
+        if (
+            image_path.lower() == _WINDOWS_DIR + "system32\\runtimebroker.exe"
+            and total_size <= RUNTIMEBROKER_SMALL_RWX
+        ):
+            return
+
         score, reason, publisher = judge_rwx_process(proc_name, image_path, self._check_signature)
         self._reported.add(key)
         if score is None:
@@ -765,7 +858,6 @@ class MemoryAnomalyMonitor:
 
         # One event for the whole process. The largest region represents it.
         base, size, backing = max(regions, key=lambda region: region[1])
-        total_size = sum(region[1] for region in regions)
         is_alert = score > CONFIDENCE_THRESHOLD_ALERT
 
         self._findings_queue.append({
@@ -853,10 +945,14 @@ class WindowsEndpointAgent:
     def __init__(self):
         self.agent_id = self._get_or_create_agent_id()
         self.sio = socketio.Client()
-        self.telemetry_buffer = deque(maxlen=TELEMETRY_BATCH_SIZE)
+        self.telemetry_buffer = deque(maxlen=TELEMETRY_BUFFER_MAX)
         self.running = False
         self.last_telemetry_send = time.time()
         self.desktop = DesktopNotifier(AUTO_RESPONSE_MODE, BACKEND_URL)
+        self.updater = UpdateManager(
+            "windows", AGENT_VERSION, self.agent_id, BACKEND_URL, EDR_API_KEY, on_updated=self.desktop.updated, restart=self.restart_for_update,
+        )
+        self.updater.start()
 
         logger.info("Loading ML models...")
         self.ml_manager = MLModelManager()
@@ -878,6 +974,7 @@ class WindowsEndpointAgent:
         self.sio.on("disconnect", self.on_disconnect)
         self.sio.on("action_dispatch", self.on_action_dispatch)
         self.sio.on("error", self.on_error)
+        self.sio.on("registration_ack", self.updater.registered)
 
     def _get_or_create_agent_id(self) -> str:
         try:
@@ -901,6 +998,17 @@ class WindowsEndpointAgent:
 
     def on_disconnect(self):
         logger.warning("Disconnected from backend")
+
+    def restart_for_update(self):
+        logger.info("Stopping, so the service starts the sensor again with the update")
+        deadline = threading.Timer(20, os._exit, args=(0,))
+        deadline.daemon = True
+        deadline.start()
+        try:
+            self.stop()
+            time.sleep(2)
+        except Exception as e:
+            logger.error(f"Stopping before the update: {e}")
 
     def register_agent(self):
         payload = {
@@ -947,34 +1055,23 @@ class WindowsEndpointAgent:
             elif action_type == "restore_quarantine":
                 file_name = action_params.get("file_name", "")
                 original_path = action_params.get("original_path", "")
-                quarantine_match = None
-                if os.path.isdir(QUARANTINE_DIR_WINDOWS):
-                    for entry in os.listdir(QUARANTINE_DIR_WINDOWS):
-                        if entry.endswith("_" + file_name) or entry == file_name:
-                            quarantine_match = os.path.join(QUARANTINE_DIR_WINDOWS, entry)
-                            break
+                quarantine_match = find_in_quarantine(QUARANTINE_DIR_WINDOWS, file_name)
                 if not quarantine_match:
                     result = f"File not found in quarantine: {file_name}"
-                elif not original_path:
-                    restore_to = os.path.join(
-                        os.path.expandvars(r"%USERPROFILE%\Desktop"), file_name
-                    )
-                    shutil.move(quarantine_match, restore_to)
-                    result = f"File restored to {restore_to}"
                 else:
-                    shutil.move(quarantine_match, original_path)
-                    result = f"File restored to {original_path}"
+                    restore_to = free_path(original_path or os.path.join(os.path.expandvars(r"%USERPROFILE%\Desktop"), original_name(file_name)))
+                    self.file_monitor.scanned_paths.add(restore_to)
+                    shutil.move(quarantine_match, restore_to)
+                    result = f"File restored to {restore_to}" 
 
             elif action_type == "delete_quarantine":
                 file_name = action_params.get("file_name", "")
-                deleted = False
-                if os.path.isdir(QUARANTINE_DIR_WINDOWS):
-                    for entry in os.listdir(QUARANTINE_DIR_WINDOWS):
-                        if entry.endswith("_" + file_name) or entry == file_name:
-                            os.remove(os.path.join(QUARANTINE_DIR_WINDOWS, entry))
-                            deleted = True
-                            break
-                result = f"Deleted {file_name}" if deleted else f"File not found: {file_name}"
+                quarantine_match = find_in_quarantine(QUARANTINE_DIR_WINDOWS, file_name)
+                if quarantine_match:
+                    os.remove(quarantine_match)
+                    result = f"Deleted {file_name}"
+                else:
+                    result = f"File not found: {file_name}"
 
             else:
                 result = f"Unknown action: {action_type}"
@@ -1057,6 +1154,7 @@ class WindowsEndpointAgent:
                     self.telemetry_buffer.append(event)
                     self.desktop.telemetry_event(event)
                 self.desktop.tick()
+                self.updater.loop_ok()
 
                 if len(self.telemetry_buffer) >= TELEMETRY_BATCH_SIZE:
                     self.send_telemetry()
@@ -1074,24 +1172,24 @@ class WindowsEndpointAgent:
     def send_telemetry(self):
         if not self.telemetry_buffer or not self.sio.connected:
             return
-        
-        events = list(self.telemetry_buffer)
-        self.telemetry_buffer.clear()
 
-        try:
+        while self.telemetry_buffer:
+            count = min(len(self.telemetry_buffer), TELEMETRY_BATCH_SIZE)
+            events = [self.telemetry_buffer.popleft() for _ in range(count)]
             payload = {
                 "agent_id": self.agent_id,
                 "events": events,
             }
             if EDR_API_KEY:
                 payload["api_key"] = EDR_API_KEY
-            self.sio.emit("telemetry", payload)
-            self.last_telemetry_send = time.time()
-            logger.debug(f"Sent {len(events)} telemetry events")
-        except Exception as e:
-            logger.error(f"Telemetry send error: {e}")
-            for event in events:
-                self.telemetry_buffer.append(event)
+            try:
+                self.sio.emit("telemetry", payload)
+                self.last_telemetry_send = time.time()
+                logger.debug(f"Sent {len(events)} telemetry events")
+            except Exception as e:
+                logger.error(f"Telemetry send error: {e}")
+                self.telemetry_buffer.extendleft(reversed(events))
+                return
 
     def _send_heartbeat(self):
         if not self.sio.connected:

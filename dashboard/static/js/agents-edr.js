@@ -619,7 +619,7 @@ function updateEDRAgentCards(data) {
     <li class="${agent.is_online ? "online" : ""}">
       <span>
         <strong>${escapeHTML(agent.hostname)}</strong><br>
-        <small>${escapeHTML(agent.agent_id.substring(0, 8))}${agent.owner && !window.IS_TENANT ? " · " + escapeHTML(agent.owner) : ""}</small>
+        <small>${escapeHTML(agent.agent_id.substring(0, 8))} · v${escapeHTML(agent.agent_version || "?")}${agent.owner && !window.IS_TENANT ? " · " + escapeHTML(agent.owner) : ""}</small>
         </span>
         <span class="agent-status">
           ${agent.is_online ? "🟢 Online" : "🔴 Offline"}
@@ -640,7 +640,7 @@ function updateEDRAgentCards(data) {
     <li class="${agent.is_online ? "online" : ""}">
       <span>
         <strong>${escapeHTML(agent.hostname)}</strong><br>
-        <small>${escapeHTML(agent.agent_id.substring(0, 8))}${agent.owner && !window.IS_TENANT ? " · " + escapeHTML(agent.owner) : ""}</small>
+        <small>${escapeHTML(agent.agent_id.substring(0, 8))} · v${escapeHTML(agent.agent_version || "?")}${agent.owner && !window.IS_TENANT ? " · " + escapeHTML(agent.owner) : ""}</small>
       </span>
       <span class="agent-status">
         ${agent.is_online ? "🟢 Online" : "🔴 Offline"}

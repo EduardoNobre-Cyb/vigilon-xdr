@@ -28,9 +28,11 @@ from agents.feature_extractor import (
 from agents.static_feature_extractor import (
     StaticBinaryFeatureExtractor, get_feature_names,
     DocumentFeatureExtractor, get_doc_feature_names,
+    office_has_active_content, DOC_PASSIVE_MAX_SCORE,
 )
 from agents.endpoint_agent.linux_event_collector import AuditdProcessCollector
 from agents.endpoint_agent.desktop_notify import DesktopNotifier
+from agents.endpoint_agent.self_update import UpdateManager
 
 try:
     from inotify_simple import INotify, flags as inotify_flags
@@ -40,8 +42,9 @@ except ImportError:
 
 # Configuration
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:5000")
-AGENT_VERSION = "1.0.0"
+AGENT_VERSION = "2.0.2"
 TELEMETRY_BATCH_SIZE = 10
+TELEMETRY_BUFFER_MAX = 5000
 TELEMETRY_BATCH_TIMEOUT = 5
 PROCESS_EVENT_MIN_SCORE = float(os.getenv("PROCESS_EVENT_MIN_SCORE", "0.70"))
 PROCESS_EVENT_DEDUP_WINDOW_SEC = int(os.getenv("PROCESS_EVENT_DEDUP_WINDOW_SEC", "90"))
@@ -600,6 +603,9 @@ class FileMonitor:
                 is_document = True
             if score is None:
                 continue
+            if is_document and score > DOC_PASSIVE_MAX_SCORE and not office_has_active_content(file_path):
+                logger.info("Office file with nothing active inside: %s model=%.2f", file_path, score)
+                score = DOC_PASSIVE_MAX_SCORE
 
             logger.info(
                 "File ML score: path=%s size=%d entropy=%.2f score=%.4f",
@@ -634,7 +640,7 @@ class FileMonitor:
                 severity = "warning"
 
             response_action = None
-            if AUTO_RESPONSE_MODE in {"dry_run", "enforce"} and score >= AUTO_RESPONSE_QUARANTINE_THRESHOLD:
+            if not is_document and AUTO_RESPONSE_MODE in {"dry_run", "enforce"} and score >= AUTO_RESPONSE_QUARANTINE_THRESHOLD:
                 response_action = "quarantine_file"
             #if AUTO_RESPONSE_MODE in {"dry_run", "enforce"}:
             #    if score >= AUTO_RESPONSE_KILL_THRESHOLD:
@@ -700,9 +706,14 @@ class LinuxEndpointAgent:
         self.agent_id = self._get_or_create_agent_id()
         self.sio = socketio.Client()
         self.running = False
-        self.telemetry_buffer = deque(maxlen=TELEMETRY_BATCH_SIZE)
+        self.telemetry_buffer = deque(maxlen=TELEMETRY_BUFFER_MAX)
         self.last_flush_time = time.time()
         self.desktop = DesktopNotifier(AUTO_RESPONSE_MODE, BACKEND_URL)
+        self.updater = UpdateManager(
+            "linux", AGENT_VERSION, self.agent_id, BACKEND_URL, EDR_API_KEY,
+            on_updated=self.desktop.updated, restart=self.restart_for_update,
+        )
+        self.updater.start()
 
         self.ml_manager = EndpointMLModelManager()
         self.process_monitor = ProcessMonitor(self.ml_manager)
@@ -717,6 +728,7 @@ class LinuxEndpointAgent:
         self.sio.on("telemetry_ack", self.on_telemetry_ack)
         self.sio.on("action_dispatch", self.on_action_dispatch)
         self.sio.on("error", self.on_error)
+        self.sio.on("registration_ack", self.updater.registered)
 
     def _get_or_create_agent_id(self) -> str:
         config_path = "/etc/threat-defense/agent_config.json"
@@ -743,6 +755,18 @@ class LinuxEndpointAgent:
 
     def on_disconnect(self):
         logger.info("Disconnected from backend")
+
+    def restart_for_update(self):
+        logger.info("Stopping, so the service starts the sensor again with the update")
+        deadline = threading.Timer(20, os._exit, args=(0,))
+        deadline.daemon = True
+        deadline.start()
+        try:
+            self.stop()
+            time.sleep(2)
+        except Exception as e:
+            logger.error(f"Stopping before the update: {e}")
+        os._exit(0)
 
     def register_agent(self):
         payload = {
@@ -919,6 +943,7 @@ class LinuxEndpointAgent:
                     self.telemetry_buffer.append(event)
                     self.desktop.telemetry_event(event)
                 self.desktop.tick()
+                self.updater.loop_ok()
 
                 now = time.time()
                 should_flush = (

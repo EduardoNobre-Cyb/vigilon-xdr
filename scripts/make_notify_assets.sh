@@ -38,5 +38,6 @@ hero observe "$ACCENT" "OBSERVE-ONLY MODE"   "File flagged"
 hero file    "$WARN"   "AUTO-RESPONSE"       "File contained"
 hero admin   "$ACCENT" "FROM YOUR DASHBOARD" "Action taken"
 hero rampart "$OK"     "RAMPART WAF"         "Web attack alert"
+hero update  "$OK"     "ENDPOINT SENSOR"     "Sensor updated"
 
 ls -l "$OUT"

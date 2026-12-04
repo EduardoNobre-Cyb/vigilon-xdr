@@ -103,7 +103,7 @@ if (-not $sysmon) {
 }
 
 $ErrorActionPreference = "Continue"
-& $Python -c "import psutil, socketio, joblib, sklearn, numpy, pandas, win32evtlog" 2>&1 | Out-Null
+& $Python -c "import psutil, socketio, joblib, sklearn, numpy, pandas, win32evtlog, cryptography" 2>&1 | Out-Null
 $importsOk = ($LASTEXITCODE -eq 0)
 $ErrorActionPreference = "Stop"
 if (-not $importsOk) {
@@ -120,6 +120,7 @@ if ($LASTEXITCODE -ge 8) { throw "robocopy (agents) failed with code $LASTEXITCO
 robocopy $ModelSource "$InstallDir\data\models\EDR\windows" /MIR /NFL /NDL /NJH /NJS | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy (models) failed with code $LASTEXITCODE" }
 Copy-Item "$PSScriptRoot\uninstall.ps1" "$InstallDir\uninstall.ps1" -Force
+Copy-Item "$SourceDir\deploy\edr\apply_update.py" "$InstallDir\apply_update.py" -Force
 
 if (-not (Test-Path $EnvFile)) {
     $settings = @"
@@ -189,6 +190,7 @@ while (`$true) {
     if ((Test-Path "$LogDir\agent.log") -and ((Get-Item "$LogDir\agent.log").Length -gt 10MB)) {
         Move-Item -Force "$LogDir\agent.log" "$LogDir\agent.log.1"
     }
+    & "$Python" "$InstallDir\apply_update.py" *>> "$LogDir\agent.log"
     Add-Content -Path "$LogDir\agent.log" -Value "`$(Get-Date -Format s) launcher: starting agent"
     & "$Python" "$InstallDir\agents\endpoint_agent\windows_agent.py" *>> "$LogDir\agent.log"
     Add-Content -Path "$LogDir\agent.log" -Value "`$(Get-Date -Format s) launcher: agent exited (code `$LASTEXITCODE), restarting in 10s"
@@ -232,6 +234,7 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*desktop_no
 
 Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*run-agent.ps1*" -or $_.CommandLine -like "*windows_agent.py*" } | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Remove-Item -Recurse -Force "$InstallDir\updates" -ErrorAction SilentlyContinue
 Start-ScheduledTask -TaskName $TaskName
 Start-ScheduledTask -TaskName $NotifierTask -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 8

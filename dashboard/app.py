@@ -3013,6 +3013,61 @@ def verify_agent_key():
     finally:
         session.close()
 
+UPDATE_DIR = INSTALLER_DIR / "updates"
+
+def update_for_sensor(data):
+    ip_key = f"ratelimit:verify-key:ip:{client_ip()}"
+    wait = limit_wait_seconds([(ip_key, VERIFY_KEY_MAX_PER_IP, LOGIN_WINDOW_SECONDS)])
+    if wait:
+        return None, too_many_requests(wait, "wrong keys")
+
+    session = get_session()
+    try:
+        key_row = resolve_api_key(session, data.get("api_key"))
+        if key_row is None:
+            limit_hit([ip_key], LOGIN_WINDOW_SECONDS)
+            return None, (jsonify({"error": "Invalid API key"}), 401)
+        agent = (
+            session.query(Agent)
+            .filter(Agent.agent_id == str(data.get("agent_id")), Agent.owner_id == key_row.owner_id)
+            .first()
+        )
+        hostname = agent.hostname if agent else None
+    finally:
+        session.close()
+
+    os_name = data.get("os")
+    if hostname is None or os_name not in INSTALLER_FILES:
+        return None, None
+    if data.get("failed_version"):
+        app.logger.warning("Sensor %s went back from version %.20s", hostname, data["failed_version"])
+
+    try:
+        update = json.loads((UPDATE_DIR / f"{os_name}.json").read_text())
+        version = json.loads(update["manifest"])["version"]
+        rollout = json.loads((UPDATE_DIR / "rollout.json").read_text())
+    except (OSError, ValueError, KeyError):
+        return None, None
+
+    allowed = rollout.get(os_name, {}).get(version, [])
+    if allowed != "all" and hostname not in allowed:
+        return None, None
+    return update, None
+
+@app.route("/api/agent/update/check", methods=["POST"])
+def check_sensor_update():
+    update, error = update_for_sensor(request.get_json(silent=True) or {})
+    return error or jsonify(update or {})
+
+@app.route("/api/agent/update/download", methods=["POST"])
+def download_sensor_update():
+    update, error = update_for_sensor(request.get_json(silent=True) or {})
+    if error:
+        return error
+    if update is None:
+        return jsonify({"error": "No update for this sensor"}), 404
+    return send_from_directory(UPDATE_DIR, json.loads(update["manifest"])["file"], as_attachment=True)
+
 @app.route("/api/downloads/installer/<os_name>")
 @login_required
 def download_installer(os_name):

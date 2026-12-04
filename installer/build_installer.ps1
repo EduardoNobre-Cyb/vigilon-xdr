@@ -15,10 +15,12 @@ Copy-Item agents\__init__.py, agents\feature_extractor.py, agents\static_feature
 Copy-Item agents\endpoint_agent\windows_agent.py, agents\endpoint_agent\windows_event_collector.py "$Stage\agents\endpoint_agent\"
 Copy-Item agents\endpoint_agent\windows_agent.py, agents\endpoint_agent\windows_event_collector.py, `
     agents\endpoint_agent\desktop_notify.py, agents\endpoint_agent\desktop_notifier.py, `
-    agents\endpoint_agent\notify_demo.py, agents\endpoint_agent\windows_toast.ps1 "$Stage\agents\endpoint_agent\"
+    agents\endpoint_agent\notify_demo.py, agents\endpoint_agent\windows_toast.ps1, `
+    agents\endpoint_agent\self_update.py "$Stage\agents\endpoint_agent\"
 Copy-Item -Recurse agents\endpoint_agent\notify_assets "$Stage\agents\endpoint_agent\notify_assets"
 Copy-Item -Recurse data\models\EDR\windows "$Stage\data\models\EDR\windows"
 Copy-Item -Recurse deploy\edr\windows "$Stage\deploy\edr\windows"
+Copy-Item deploy\edr\apply_update.py "$Stage\deploy\edr\"
 Copy-Item requirements-windows.txt "$Stage\"
 Get-ChildItem -Path $Stage -Recurse -Include *.bak, __pycache__ | Remove-Item -Recurse -Force
 

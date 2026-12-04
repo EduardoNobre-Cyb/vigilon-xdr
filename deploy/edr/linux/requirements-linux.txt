@@ -10,3 +10,4 @@ pefile==2024.8.26
 signify==0.9.3
 pypdf==7.1.0
 inotify-simple==2.0.1
+cryptography==51.0.0

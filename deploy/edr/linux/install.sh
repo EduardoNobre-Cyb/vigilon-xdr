@@ -101,6 +101,8 @@ if [[ -n "$SOURCE_DIR" ]]; then
     cp -r "$SOURCE_DIR/data/models/EDR/linux" "$AGENT_DIR/data/models/EDR/linux"
     find "$AGENT_DIR" -name "__pycache__" -type d -prune -exec rm -rf {} +
     install -m 755 "$SOURCE_DIR/deploy/edr/linux/uninstall.sh" "$AGENT_DIR/uninstall.sh"
+    install -m 644 "$SOURCE_DIR/deploy/edr/apply_update.py" "$AGENT_DIR/apply_update.py"
+    rm -rf "$AGENT_DIR/updates"
 
     # A venv left over from an earlier install may use a different (unsupported)
     # Python. Packages can't be moved between versions, so start it again.
@@ -127,11 +129,13 @@ if [[ -n "$SOURCE_DIR" ]]; then
     rm -rf "$PIP_TMP"
     PYTHON="$AGENT_DIR/venv/bin/python3"
     chown -R root:root "$AGENT_DIR"
-    chmod -R go-w "$AGENT_DIR"
+    chmod -R u=rwX,go=rX "$AGENT_DIR"
+    UPDATE_LINE="ExecStartPre=-$PYTHON $AGENT_DIR/apply_update.py"
 else
     # ---- Dev mode: run from the project folder (unchanged behaviour) ----
     AGENT_DIR="$(realpath "${POSITIONAL_DIR:-$(dirname "$0")/../../..}")"
     PYTHON="${PYTHON:-$AGENT_DIR/venv/bin/python3}"
+    UPDATE_LINE=""
 fi
 
 AGENT_SCRIPT="$AGENT_DIR/agents/endpoint_agent/linux_agent.py"
@@ -207,7 +211,7 @@ Type=simple
 EnvironmentFile=$ENV_FILE
 Environment=PYTHONPATH=$AGENT_DIR
 Environment=PYTHONUNBUFFERED=1
-# At boot the VirtualBox shared folder can mount after this service starts.
+$UPDATE_LINE
 # If the code isn't there yet check fails, and Restart= tries again 10s later.
 ExecStartPre=/usr/bin/test -f $AGENT_SCRIPT
 ExecStart=$PYTHON $AGENT_SCRIPT

@@ -20,7 +20,7 @@ from tkinter import messagebox, ttk
 DEFAULT_BACKEND_URL = "https://xdr.vigilon.dev"
 VERIFY_PATH = "/api/agent/verify-key"
 
-CONSENT_VERSION = "1"
+CONSENT_VERSION = "2"
 CONSENT_TEXT = """\
 Vigilon XDR Platform is a security test project. It runs in the background with administrator rights to protect this computer.
 
@@ -41,6 +41,9 @@ It never sends the contents of your files, passwords, keystrokes or screenshots.
 
 WHAT IT DOES TO PROTECT YOU
 If a file looks like malware, Vigilon Sensor moves it to a locked quarantine folder and shows a popup. It never deletes your files. It can sometimes flag a safe file by mistake: you can restore it from your Vigilon dashboard (Agent Management → Quarantined).
+
+AUTOMATIC UPDATES
+The Sensor checks for a new version about every 30 minutes and installs it by itself. You get a small message when that happens. Updates contain only the Sensor's own program files and detection models, and are only accepted if they carry Vigilon's digital signature. To switch this off, ask the administrator.
 
 WHO CAN SEE YOUR DATA
 Only you and the Vigilon administrator. Other testers can't.

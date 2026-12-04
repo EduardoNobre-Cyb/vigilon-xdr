@@ -178,6 +178,10 @@ class DesktopNotifier:
         if NOTIFY_ENABLED:
             self._post("action", body, title, body, hero="admin", urgent=True, force=True)
 
+    def updated(self, version: str) -> None:
+        if NOTIFY_ENABLED:
+            self._post("update", version, "Vigilon was updated", f"The sensor on this computer is now version {version}. You don't need to do anything.", hero="update", force=True)
+
     def tick(self) -> None:
         with self.lock:
             if not self.held_back or time.time() - self.last_sent < NOTIFY_MIN_GAP:
