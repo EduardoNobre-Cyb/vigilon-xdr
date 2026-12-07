@@ -645,6 +645,17 @@ def api_request_invite():
         return jsonify({"message": "Your request has been sent to us. We'll be in touch"})
 
 
+UPDATES_FILE = Path(__file__).resolve().parent / "updates.json"
+
+@app.route("/api/updates")
+@login_required
+def updates():
+    try:
+        releases = json.loads(UPDATES_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return jsonify([])
+
+    return jsonify(releases)
 
 @app.route("/api/server-info")
 def server_info():

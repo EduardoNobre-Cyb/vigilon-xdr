@@ -21,7 +21,7 @@ COMMON = [
     "agents/__init__.py", "agents/feature_extractor.py", "agents/static_feature_extractor.py",
     "agents/endpoint_agent/self_update.py", "agents/endpoint_agent/desktop_notify.py",
     "agents/endpoint_agent/desktop_notifier.py", "agents/endpoint_agent/notify_demo.py",
-    "agents/endpoint_agent/notify_assets",
+    "agents/endpoint_agent/notify_assets", "data/wheels",
 ]
 
 PER_OS = {

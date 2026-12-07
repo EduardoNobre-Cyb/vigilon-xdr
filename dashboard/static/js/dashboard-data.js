@@ -403,6 +403,10 @@ function showPage(pageId, navEl) {
     initThreatGlobe();
   }
 
+  if (pageId === 'updates-section') {
+    loadUpdates();
+  }
+
   if (navEl) {
     document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
     navEl.classList.add('active');

@@ -10,3 +10,6 @@ pywin32==312
 pefile==2024.8.26
 signify
 cryptography==51.0.0
+olefile==0.47
+pypdf==7.1.0
+oletools==0.60.2

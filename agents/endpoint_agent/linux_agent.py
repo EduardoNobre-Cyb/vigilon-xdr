@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import uuid
 import time
@@ -25,6 +26,10 @@ from agents.feature_extractor import (
     ProcessFeatureExtractor,
     NetworkFeatureExtractor,
 )
+from agents.endpoint_agent.self_update import UpdateManager, install_missing_packages
+
+install_missing_packages()
+
 from agents.static_feature_extractor import (
     StaticBinaryFeatureExtractor, get_feature_names,
     DocumentFeatureExtractor, get_doc_feature_names,
@@ -32,7 +37,6 @@ from agents.static_feature_extractor import (
 )
 from agents.endpoint_agent.linux_event_collector import AuditdProcessCollector
 from agents.endpoint_agent.desktop_notify import DesktopNotifier
-from agents.endpoint_agent.self_update import UpdateManager
 
 try:
     from inotify_simple import INotify, flags as inotify_flags
@@ -42,7 +46,7 @@ except ImportError:
 
 # Configuration
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:5000")
-AGENT_VERSION = "2.0.2"
+AGENT_VERSION = "2.0.3"
 TELEMETRY_BATCH_SIZE = 10
 TELEMETRY_BUFFER_MAX = 5000
 TELEMETRY_BATCH_TIMEOUT = 5
@@ -121,9 +125,6 @@ class EndpointMLModelManager:
         """Score a process event using the ML Models."""
         features = self.process_extractor.extract_features(event_data)
         values = np.array([list(features.values())])
-        # The shared extractor now returns 22 features (8 Windows-focused ones were
-        # appended on 2026-11-20). The Linux process model was trained on the
-        # original first 14, so give it only as many as its scaler expects.
         values = values[:, :self.process_scaler.n_features_in_]
         scaled = self.process_scaler.transform(values)
         probabilities = self.process_model.predict_proba(scaled)[0]
@@ -164,6 +165,8 @@ class EndpointMLModelManager:
         score = self._positive_probability(self.doc_model, probabilities)
         return score, features
 
+_NETCAT_COMMAND = re.compile(r"(?:^|[\s;|&(/'\"`])(?:nc|ncat|netcat)(?:\.\w+)?(?=\s|$)")
+
 class ProcessMonitor:
     """Monitor process creation on Linux."""
 
@@ -203,7 +206,8 @@ class ProcessMonitor:
         exe_name = self.normalize_process_name(exe)
 
         # Strong reverse-shell and shell-spawn indicators.
-        if ("nc " in cmd or "netcat" in cmd or exe_name in {"nc", "ncat", "netcat"}) and (
+        uses_netcat = exe_name in {"nc", "ncat", "netcat"} or _NETCAT_COMMAND.search(cmd) is not None
+        if uses_netcat and (
             " -e " in cmd or "/bin/bash" in cmd or "/bin/sh" in cmd
         ):
             return 0.96
@@ -215,7 +219,7 @@ class ProcessMonitor:
             return 0.84
 
         # Netcat use without direct shell spawn is still noteworthy.
-        if "nc " in cmd or "netcat" in cmd or exe_name in {"nc", "ncat", "netcat"}:
+        if uses_netcat:
             return 0.74
 
         return 0.15
@@ -339,6 +343,45 @@ class ProcessMonitor:
         self.previous_pids = current_pids
         return events
 
+LAN_TRUSTED_MAX_SCORE = 0.35
+
+LAN_NEVER_TRUSTED = {
+    "sh", "bash", "dash", "zsh", "fish", "ksh", "busybox", "python", "perl", "ruby", "php", "lua",
+    "node", "java", "nc", "ncat", "netcat", "socat", "curl", "wget", "ssh", "ftp", "telnet", "openssl",
+    "awk", "gawk", "mawk", "vim", "env", "xargs", "find", "gdb", "systemd"
+}
+
+_LAN_NETWORKS = [ipaddress.ip_network(net) for net in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10",
+)]
+
+
+def is_lan_address(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip.split("%")[0])
+    except ValueError:
+        return False
+    if addr.version == 6 and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return any(addr.version == net.version and addr in net for net in _LAN_NETWORKS)
+
+FLATPAK_APPS = "/var/lib/flatpak/app"
+
+
+def program_file_info(pid: int, path: str) -> os.stat_result:
+    """Details of a program's file. Flatpak programs see their own files under /app, which doesn't exist outside."""
+    if not path.startswith("/app/"):
+        return os.stat(path)
+    running = os.stat(f"/proc/{pid}/exe")
+    for files in glob.glob(f"{FLATPAK_APPS}/*/current/active/files"):
+        try:
+            installed = os.stat(files + path[len("/app"):])
+        except OSError:
+            continue
+        if os.path.samestat(running, installed):
+            return installed
+    raise FileNotFoundError(path)
+
 
 class NetworkMonitor:
     def __init__(self, ml_manager):
@@ -377,6 +420,22 @@ class NetworkMonitor:
         if addr.version == 6 and addr.ipv4_mapped:
             addr = addr.ipv4_mapped
         return addr.is_loopback
+
+    def _is_trusted_lan(self, process, event_data: Dict) -> bool:
+        if not is_lan_address(event_data["dest_ip"]):
+            return False
+        features = self.ml_manager.network_extractor.extract_features(event_data)
+        if features["is_c2_port"] == 1.0 or features["suspicious_process_connects"] == 1.0:
+            return False
+        try:
+            path = process.exe()
+            info = program_file_info(process.pid, path)
+        except (OSError, psutil.Error):
+            return False
+        base_name = re.sub(r"[\d.]+$", "", os.path.basename(path).lower().split(".", 1)[0])
+        if base_name in LAN_NEVER_TRUSTED:
+            return False
+        return info.st_uid == 0 and not info.st_mode & 0o022
 
     def _is_loopback_abuse(self, event_data: Dict) -> bool:
         features = self.ml_manager.network_extractor.extract_features(event_data)
@@ -459,6 +518,13 @@ class NetworkMonitor:
                         emitted_score = 0.0
                         emitted_candidate = False
 
+                    trusted_lan = False
+                    if not loopback and emitted_candidate:
+                        trusted_lan = self._is_trusted_lan(process, ml_event_data)
+                        if trusted_lan:
+                            emitted_score = LAN_TRUSTED_MAX_SCORE
+                            emitted_candidate = False
+
                     event = {
                         "event_type": "network",
                         "event_subtype": "connection_established",
@@ -477,6 +543,7 @@ class NetworkMonitor:
                             "ml_score": ml_score,
                             "ml_candidate": ml_candidate,
                             "loopback": loopback,
+                            "trusted_lan": trusted_lan,
                             "loopback_suppressed": loopback_suppressed,
                         }
                     }

@@ -1,0 +1,22 @@
+[
+  {
+    "version": "2.0.3",
+    "date": "2026-12-07",
+    "notes": [
+      "Better detection of malicious documents.",
+      "Fixed a few false alarms when opening or saving everyday files.",
+      "New process detection models for Windows and Linux, trained on more real-world activity.",
+      "Fewer false alarms during normal use.",
+      "Dashboard lists with many alerts load faster."
+    ]
+  },
+  {
+    "version": "2.0.2",
+    "date": "2026-12-04",
+    "notes": [
+      "Fixed a bug where the sensor could quarantine the same file on loop.",
+      "Fewer false alarms during normal use.",
+      "Automatic updates: the sensor now updates itself and shows a small notification."
+    ]
+  }
+]

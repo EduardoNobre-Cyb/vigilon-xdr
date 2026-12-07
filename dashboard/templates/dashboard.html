@@ -40,6 +40,7 @@
         <div class="nav-item" onclick="showPage('threat-intel', this)"><span data-icon="radar"></span> Threat Intelligence</div>
         <div class="nav-item" onclick="showPage('agents', this)"><span data-icon="agents"></span> Agent Management</div>
         <div class="nav-item" onclick="showPage('logs-section', this)"><span data-icon="logs"></span> Logs</div>
+        <div class="nav-item" onclick="showPage('updates-section', this)"><span data-icon="refresh"></span> Updates</div>
         <div class="nav-section-label staff-only">Data</div>
         <div class="nav-item staff-only" onclick="showPage('database', this)"><span data-icon="database"></span> Database</div>
         <div class="nav-section-label admin-only">Admin</div>
@@ -543,6 +544,11 @@
       </div>
     </section>
 
+    <section id="updates-section" class="page-section">
+      <div class="page-title"><span data-icon="refresh"></span> Updates</div>
+      <div id="updates-list"><p>Loading updates...</p></div>
+    </section>
+
     <section id="api-keys-section" class="page-section">
       <div class="page-title"><span data-icon="key"></span> API Keys</div>
 
@@ -667,6 +673,7 @@
     <script src="{{ url_for('static', filename='js/sensor-activity.js') }}"></script>
     <script src="{{ url_for('static', filename='js/logs-analysts.js') }}"></script>
     <script src="{{ url_for('static', filename='js/api-keys.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/updates.js') }}"></script>
 
       </main>
     </div>

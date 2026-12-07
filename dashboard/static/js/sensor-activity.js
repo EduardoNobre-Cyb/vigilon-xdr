@@ -199,7 +199,7 @@ function formatTelemetryDesc(ev) {
 
 function getTelemetryScore(ev) {
     if (ev.malware_confidence != null && ev.malware_confidence > 0) return ev.malware_confidence;
-    if (ev.network_risk_score != null && ev.network_risk_score > 0) return ev.network_risk_Score;
+    if (ev.network_risk_score != null && ev.network_risk_score > 0) return ev.network_risk_score;
     const data = ev.data || {};
     if (data.ml_score != null) return data.ml_score;
     return 0;

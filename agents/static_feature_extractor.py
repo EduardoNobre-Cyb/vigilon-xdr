@@ -576,31 +576,61 @@ def get_doc_feature_names() -> list:
         "has_launch_action", "has_uri_action", "num_urls",
         "has_encryption",
     ]
-    names += [f"byte_{i:03d}" for i in range(256)]
     return names
 
 DOC_PASSIVE_MAX_SCORE = 0.35
 
-_OFFICE_ACTIVE_PARTS = ("vbaproject", "activex", "macrosheet", "oleobject", "embeddings/")
+_OFFICE_ACTIVE_PARTS = ("vbaproject", "activex", "macrosheet", "oleobject")
 _RELATIONSHIP = re.compile(r"<(?:\w+:)?Relationship\b[^>]*>")
+_REL_TYPE = re.compile(r"""\bType\s*=\s*["']([^"']*)""")
+_REL_TARGET = re.compile(r"""\bTarget\s*=\s*["']([^"']*)""")
+_EXTERNAL = re.compile(r"""TargetMode\s*=\s*["']External""")
+_PASSIVE_LINKS = ("/externallinkpath", "/image")
 _DDE = re.compile(rb"DDEAUTO|<ddeLink|instrText[^>]*>\s*DDE\b")
+
+def _embedded_is_active(data: bytes) -> bool:
+    if data[:2] != b"PK":
+        return True
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as inner:
+            return any(part in name.lower() for name in inner.namelist() for part in _OFFICE_ACTIVE_PARTS)
+    except Exception:
+        return True
+
+def _external_link_is_active(tag: str) -> bool:
+    lower = tag.lower()
+    if "/hyperlink" in lower or not _EXTERNAL.search(tag):
+        return False
+    rel_type = _REL_TYPE.search(tag)
+    target = _REL_TARGET.search(tag)
+    rel_type = rel_type.group(1).lower() if rel_type else ""
+    target = target.group(1).lower() if target else ""
+    if rel_type.endswith(_PASSIVE_LINKS):
+        return False
+    if rel_type.endswith("/attachedtemplate") and target.startswith("file:///"):
+        return False
+    return True
 
 def office_has_active_content(path: str) -> bool:
     try:
+        with open(path, "rb") as f:
+            if f.read(2) != b"PK":
+                return True
         with zipfile.ZipFile(path) as zf:
             infos = zf.infolist()
             if sum(info.file_size for info in infos) > 300_000_000:
                 return True
             for info in infos:
                 name = info.filename.lower()
-                if any(part in name for part in _OFFICE_ACTIVE_PARTS):
+                if "embeddings/" in name:
+                    if _embedded_is_active(zf.read(info)):
+                        return True
+                elif any(part in name for part in _OFFICE_ACTIVE_PARTS):
                     return True
-                if name.endswith(".rels"):
+                elif name.endswith(".rels"):
                     text = zf.read(info).decode("utf-8", errors="replace")
                     for tag in _RELATIONSHIP.findall(text):
-                        if "/afchunk" in tag.lower():
-                            return True
-                        if re.search(r"""TargetMode\s*=\s*["']External""", tag) and "/hyperlink" not in tag:
+                        if "/afchunk" in tag.lower() or _external_link_is_active(tag):
                             return True
                 elif name.endswith(".xml") and _DDE.search(zf.read(info)):
                     return True
@@ -615,6 +645,7 @@ TRUSTED_PUBLISHERS = {
     "google llc",
     "google inc",
     "mozilla corporation",
+    "python software foundation",
     "apple inc.",
     "adobe inc.",
     "adobe systems incorporated",
@@ -630,10 +661,6 @@ TRUSTED_PUBLISHERS = {
     "realtek semiconductor corp.",
 }
 
-# The file path is never pasted into the command text: it goes in through an environment
-# variable. Windows file names can contain $( ), which PowerShell runs as code inside a "..."
-# string, and this check runs as SYSTEM. -LiteralPath also stops [ ] * ? acting as wildcards.
-# windows_agent.py matches this exact command to recognise the sensor's own check.
 AUTHENTICODE_PS = (
     'Get-AuthenticodeSignature -LiteralPath $env:VIGILON_SIG_PATH'
     ' | Select-Object Status,'

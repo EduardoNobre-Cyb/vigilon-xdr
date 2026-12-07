@@ -30,6 +30,10 @@ from sklearn.preprocessing import StandardScaler
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from feature_extractor import ProcessFeatureExtractor, NetworkFeatureExtractor
+from agents.endpoint_agent.self_update import UpdateManager, install_missing_packages
+
+install_missing_packages()
+
 from static_feature_extractor import (
     StaticBinaryFeatureExtractor, get_feature_names,
     DocumentFeatureExtractor, get_doc_feature_names,
@@ -38,7 +42,6 @@ from static_feature_extractor import (
 )
 from agents.endpoint_agent.windows_event_collector import SysmonProcessCollector
 from agents.endpoint_agent.desktop_notify import DesktopNotifier
-from agents.endpoint_agent.self_update import UpdateManager
 
 try:
     import win32file
@@ -48,7 +51,7 @@ except ImportError:
     HAS_WIN32FILE = False
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:5000")
-AGENT_VERSION = "2.0.2"
+AGENT_VERSION = "2.0.3"
 TELEMETRY_BATCH_SIZE = 50
 TELEMETRY_BUFFER_MAX = 5000
 TELEMETRY_BATCH_TIMEOUT = 5
@@ -277,11 +280,36 @@ class ProcessMonitor:
         except:
             return "unknown"
 
+LAN_TRUSTED_MAX_SCORE = 0.35
+
+LAN_NEVER_TRUSTED = {
+    "powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe",
+    "rundll32.exe", "regsvr32.exe", "msbuild.exe", "installutil.exe", "certutil.exe",
+    "bitsadmin.exe", "curl.exe", "ssh.exe", "ftp.exe", "python.exe", "pythonw.exe", "node.exe",
+    "java.exe", "javaw.exe", "perl.exe", "ruby.exe", "php.exe", "nc.exe", "ncat.exe", "dllhost.exe",
+    "svchost.exe", "explorer.exe",
+}
+
+_LAN_NETWORKS = [ipaddress.ip_network(net) for net in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10",
+)]
+
+def is_lan_address(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip.split("%")[0])
+    except ValueError:
+        return False
+    if addr.version == 6 and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return any(addr.version == net.version and addr in net for net in _LAN_NETWORKS)
+
+
 class NetworkMonitor:
 
     def __init__(self, ml_manager: MLModelManager):
         self.previous_connections = set()
         self.ml_manager = ml_manager
+        self._signature_cache = {}
 
     @staticmethod
     def _is_loopback(ip: str) -> bool:
@@ -293,6 +321,22 @@ class NetworkMonitor:
         if addr.version == 6 and addr.ipv4_mapped:
             addr = addr.ipv4_mapped
         return addr.is_loopback
+
+    def _is_trusted_lan(self, process, event_data: Dict) -> bool:
+        if not is_lan_address(event_data["dest_ip"]) or process.name().lower() in LAN_NEVER_TRUSTED:
+            return False
+        features = self.ml_manager.network_feature_extractor.extract_features(event_data)
+        if features["is_c2_port"] == 1.0 or features["suspicious_process_connects"] == 1.0:
+            return False
+        try:
+            path = process.exe()
+            info = os.stat(path)
+        except (OSError, psutil.Error):
+            return False
+        key = (path.lower(), info.st_mtime_ns, info.st_size)
+        if key not in self._signature_cache:
+            self._signature_cache[key] = verify_authenticode(path)["valid"]
+        return self._signature_cache[key]
 
     def _is_loopback_abuse(self, event_data: Dict) -> bool:
         features = self.ml_manager.network_feature_extractor.extract_features(event_data)
@@ -339,6 +383,13 @@ class NetworkMonitor:
                                         f"{process.name()} → {dst_ip}:{dst_port} "
                                         f"ml_score={ml_score:.2f}")
 
+                    trusted_lan = False
+                    if not loopback and confidence >= CONFIDENCE_THRESHOLD_ALERT:
+                        trusted_lan = self._is_trusted_lan(process, event_data)
+                        if trusted_lan:
+                            confidence = LAN_TRUSTED_MAX_SCORE
+
+                    event_data["trusted_lan"] = trusted_lan
                     event_data["ml_score"] = ml_score
                     event_data["loopback"] = loopback
                     event_data["loopback_suppressed"] = loopback_suppressed
@@ -435,6 +486,11 @@ def elf_type(file_path: str) -> int:
     if len(header) < 18 or header[:4] != b"\x7fELF":
         return 0
     return int.from_bytes(header[16:18], "big" if header[5] == 2 else "little")
+
+_PYINSTALLER_LIBRARY = re.compile(r"\\_MEI\d+\\.+\.(?:pyd|dll)$", re.IGNORECASE)
+
+def is_pyinstaller_library(file_path: str) -> bool:
+    return _PYINSTALLER_LIBRARY.search(file_path) is not None
 
 def original_name(entry: str) -> str:
     return re.sub(r"^(?:\d{10}_)+", "", entry)
@@ -639,7 +695,7 @@ class FileMonitor:
 
             response_action = None
             if AUTO_RESPONSE_MODE in ("dry_run", "enforce"):
-                can_quarantine = not is_document and elf_kind == 0
+                can_quarantine = not is_document and elf_kind == 0 and not is_pyinstaller_library(file_path)
                 if can_quarantine and score >= AUTO_RESPONSE_QUARANTINE_THRESHOLD:
                     response_action = "quarantine_file"
                 #elif score >= AUTO_RESPONSE_KILL_THRESHOLD:

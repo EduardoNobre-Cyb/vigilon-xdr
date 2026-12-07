@@ -40,6 +40,15 @@ if (-not (Test-Path "$SourceDir\agents\endpoint_agent\windows_agent.py")) {
 if (-not (Test-Path "$ModelSource\process_model.pkl")) {
     throw "Can't find the Windows models in $SourceDir\data\models\EDR\windows. Train them first"
 }
+trap {
+    Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    break
+}
+if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+    Write-Host "Stopping the installed sensor while it is updated..."
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*run-agent.ps1*" -or $_.CommandLine -like "*windows_agent.py*" } | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
 if (-not $Python) {
     $found = Get-Command python -ErrorAction SilentlyContinue
     if ($found -and $found.Source -notlike "*\WindowsApps\*") {

@@ -180,7 +180,7 @@ class DesktopNotifier:
 
     def updated(self, version: str) -> None:
         if NOTIFY_ENABLED:
-            self._post("update", version, "Vigilon was updated", f"The sensor on this computer is now version {version}. You don't need to do anything.", hero="update", force=True)
+            self._post("update", version, "Vigilon was updated", f"The sensor on this computer is now version {version}. See what's new under Updates on the dashboard.", hero="update", force=True)
 
     def tick(self) -> None:
         with self.lock:

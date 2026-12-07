@@ -1,9 +1,13 @@
+
 import hashlib
+import importlib.util
 import json
 import logging
 import os
 import random
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import zipfile
@@ -26,6 +30,13 @@ MAX_PACKAGE_BYTES = 100 * 1024 * 1024
 TRIAL_GOOD_SECONDS = 120
 TRIAL_MAX_SECONDS = 600
 
+WHEELS_DIR = os.path.join(INSTALL_DIR, "data", "wheels")
+UPDATE_PACKAGES = {
+    "olefile": "olefile==0.47",
+    "oletools": "oletools==0.60.2",
+    "pypdf": "pypdf==7.1.0",
+}
+
 
 def version_tuple(version: str) -> tuple:
     return tuple(int(part) for part in version.split("."))
@@ -42,6 +53,28 @@ def write_state(state: dict) -> None:
     with open(STAGE_FILE + ".new", "w", encoding="utf-8") as f:
         json.dump(state, f)
     os.replace(STAGE_FILE + ".new", STAGE_FILE)
+
+def install_missing_packages() -> None:
+    missing = [pin for name, pin in UPDATE_PACKAGES.items() if importlib.util.find_spec(name) is None]
+    if not missing:
+        return
+    if not os.path.isdir(WHEELS_DIR):
+        print(f"packages: {', '.join(missing)} missing and no {WHEELS_DIR}, document scoring is limited", flush=True)
+        return
+    print(f"packages: installing {', '.join(missing)} from the update", flush=True)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--no-index", "--find-links", WHEELS_DIR, "--only-binary=:all:", "--disable-pip-version-check", "--quiet", *missing],
+            capture_output=True, text=True, timeout=300,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"packages: pip didn't run: {e}", flush=True)
+        return
+    importlib.invalidate_caches()
+    if result.returncode == 0:
+        print("packages: installed", flush=True)
+    else:
+        print(f"packages: install failed, document scoring is limited: {result.stderr.strip()[-500:]}", flush=True)
 
 def verify_manifest(manifest: str, signature: str) -> dict:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
