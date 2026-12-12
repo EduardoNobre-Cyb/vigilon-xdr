@@ -522,8 +522,119 @@ h1, h2, h3, h4 {
   border-bottom: 1px solid rgba(255, 255, 255, 0.04);
 }
 
+.telemetry-row {
+  cursor: pointer;
+}
+
 .telemetry-row:hover {
-  background: rgba(124, 107, 240, 0.05);
+  background: rgba(124, 107, 240, 0.08);
+}
+
+/* "Alerts only" checkbox in the Live Sensor Activity header */
+.sensor-alerts-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #8cb6ff;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sensor-alerts-toggle input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* Event details window (click a row in Live Sensor Activity) */
+.sensor-event-modal {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.75);
+  z-index: 1000;
+  align-items: center;
+  justify-content: center;
+}
+
+.sensor-event-modal.open {
+  display: flex;
+}
+
+.sensor-event-modal-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  width: min(860px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sensor-event-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  color: #e0ddf0;
+  font-size: 13px;
+}
+
+.sensor-event-modal-close {
+  background: transparent;
+  border: none;
+  color: #9590b8;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sensor-event-modal-close:hover {
+  color: #e0ddf0;
+}
+
+.sensor-event-modal-body {
+  overflow-y: auto;
+  padding: 14px 16px;
+}
+
+.sensor-event-fields {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 6px 14px;
+  margin: 0 0 14px;
+  font-size: 12px;
+}
+
+.sensor-event-fields dt {
+  color: var(--fg-dim);
+}
+
+.sensor-event-fields dd {
+  margin: 0;
+  color: #e0ddf0;
+  font-family: 'Share Tech Mono', 'Courier New', monospace;
+  word-break: break-word;
+}
+
+.sensor-event-raw-label {
+  font-size: 11px;
+  color: var(--fg-dim);
+  margin-bottom: 6px;
+}
+
+.sensor-event-raw {
+  margin: 0;
+  padding: 10px 12px;
+  background: #0e0b1e;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: #8cb6ff;
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .telemetry-time {

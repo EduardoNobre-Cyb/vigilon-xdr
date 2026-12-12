@@ -824,19 +824,25 @@ async function selectEDRAgent(agentId) {
   document.getElementById("edr-actions-subtitle").textContent = `${selectedAgent.hostname} • ${selectedAgent.os_type} • latest telemetry and response options`;
 
   try {
-    const response = await authFetch(`/api/edr-agents/${agentId}/telemetry?limit=50`);
+    // "Alerts" asks the server to filter (score >= 0.70) before the 50-row limit.
+    const alertsParam = edrActionsState.telemetryCategory === "Alerts" ? "&alerts=1" : "";
+    const response = await authFetch(`/api/edr-agents/${agentId}/telemetry?limit=50${alertsParam}`);
     if (!response.ok) throw new Error(`API Error: ${response.status}`);
 
     const telemetry = await response.json();
+    // Ignore a slow reply if the user switched agent while it was loading.
+    if (agentId !== edrActionsState.selectedAgentId) return;
     edrActionsState.telemetry = telemetry;
 
     if (!telemetry.length) {
+      const noun = edrActionsState.telemetryCategory === "Alerts" ? "alerts" : "events";
+      document.getElementById("edr-actions-telemetry-count").textContent = "0 events";
       document.getElementById("edr-actions-telemetry-list").innerHTML = `
         <div style="padding:16px; border:1px dashed #2d2855; border-radius:6px; color:#64748b;">
-          No events from this agent.
+          No ${noun} from this agent.
         </div>
       `;
-      document.getElementById("edr-actions-content").innerHTML = '<div style="padding:16px; color:#64748b;">No events from this agent.</div>';
+      document.getElementById("edr-actions-content").innerHTML = `<div style="padding:16px; color:#64748b;">No ${noun} from this agent.</div>`;
       return;
     }
 
@@ -877,15 +883,9 @@ async function selectEDRTelemetry(eventIndex) {
   document.getElementById("edr-actions-content").innerHTML = renderTelemetryDetailPanel(telemetryEvent, edrActionsState.selectedAgentId, eventIndex);
 }
 
-function getTelemetryCategory(event) {
-  const payload = event.data || {};
-  return event.event_category || event.category || payload.event_category || payload.category || "Telemetry";
-}
-
+// The server already filtered the list (see the "alerts" parameter), so show every row it sent.
 function getFilteredTelemetryEntries() {
-  return edrActionsState.telemetry
-    .map((event, index) => ({ event, index }))
-    .filter(({ event }) => edrActionsState.telemetryCategory === "All" || getTelemetryCategory(event) === edrActionsState.telemetryCategory);
+  return edrActionsState.telemetry.map((event, index) => ({ event, index }));
 }
 
 function updateTelemetryCategoryControls() {
@@ -916,13 +916,10 @@ function renderTelemetryList(agent, selectedIndex = edrActionsState.selectedTele
 
 async function setTelemetryCategory(category) {
   edrActionsState.telemetryCategory = category;
-  const firstVisibleIndex = getFilteredTelemetryEntries()[0]?.index;
-  renderTelemetryList({ agent_id: edrActionsState.selectedAgentId }, firstVisibleIndex);
-  if (firstVisibleIndex !== undefined) {
-    await selectEDRTelemetry(firstVisibleIndex);
-  } else {
-    edrActionsState.selectedTelemetryIndex = null;
-    document.getElementById("edr-actions-content").innerHTML = '<div style="padding:16px; color:#64748b;">Select another telemetry category or wait for a matching event.</div>';
+  updateTelemetryCategoryControls();
+  if (edrActionsState.selectedAgentId) {
+    // Fetch again: "Alerts" adds &alerts=1, "All" doesn't.
+    await selectEDRAgent(edrActionsState.selectedAgentId);
   }
 }
 

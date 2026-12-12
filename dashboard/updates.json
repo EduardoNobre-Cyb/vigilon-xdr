@@ -1,5 +1,14 @@
 [
   {
+    "title": "Dashboard update",
+    "date": "2026-12-12",
+    "notes": [
+      "Logs: click any row in Live Sensor Activity to see the full details of that event.",
+      "Logs: new \"Alerts only\" switch shows just the alerts from a sensor, even when it's busy.",
+      "EDR Actions: the category buttons are replaced by a single Alerts button that always finds the latest alerts."
+    ]
+  },
+  {
     "version": "2.0.3",
     "date": "2026-12-07",
     "notes": [

@@ -1419,6 +1419,7 @@ def get_edr_agent_telemetry(agent_id):
 
     limit = request.args.get("limit", 100, type=int)
     event_type = request.args.get("event_type", None)
+    alerts_only = request.args.get("alerts", "0") == "1"
 
     agent = visible_agent(session, agent_id)
     if not agent:
@@ -1427,6 +1428,11 @@ def get_edr_agent_telemetry(agent_id):
     query = session.query(TelemetryEvent).filter_by(agent_id=agent.id)
     if event_type:
         query = query.filter_by(event_type=event_type)
+    if alerts_only:
+        # Filter in the database, before the limit, so noise can't push alerts out of the list.
+        query = query.filter(
+            func.greatest(TelemetryEvent.malware_confidence, TelemetryEvent.network_risk_score) >= EDR_SUSPICIOUS_SCORE
+        )
 
     events = query.order_by(TelemetryEvent.timestamp.desc()).limit(limit).all()
 

@@ -9,7 +9,8 @@ function loadUpdates() {
         card.className = 'dashboard-card dashboard-card-full';
 
         const title = document.createElement('h3');
-        title.textContent = `Version ${release.version}`;
+        // Sensor releases have a version; dashboard-only updates have a title instead.
+        title.textContent = release.title || `Version ${release.version}`;
 
         const date = document.createElement('div');
         date.className = 'update-date';

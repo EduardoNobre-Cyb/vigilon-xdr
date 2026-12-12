@@ -1,5 +1,7 @@
 let selectedSensorId = null;
 let sensorPollInterval = null;
+let sensorEvents = [];
+let sensorAlertsOnly = false;
 
 function switchLogsTab(tab, btn) {
     document.querySelectorAll('.logs-tab').forEach(t => t.classList.remove('active'));
@@ -81,24 +83,60 @@ function selectSensor(item) {
     if (!window.IS_TENANT && item.dataset.owner) parts.push(item.dataset.owner);
     document.getElementById("sensor-feed-os").textContent = "· " + parts.join(" · ");
 
+    sensorEvents = [];
+    // Clicking a row opens a details window with a copy of that event, so the
+    // 5-second refresh can't make it disappear while you're reading it.
+    document.getElementById("sensor-feed-body").onclick = (e) => {
+        const row = e.target.closest(".telemetry-row");
+        if (!row) return;
+        const ev = sensorEvents.find(item => String(item.id) === row.dataset.eventId);
+        if (ev) openSensorEventModal(ev);
+    };
+
     loadSensorTelemetry(agentId);
 
     if (sensorPollInterval) clearInterval(sensorPollInterval);
     sensorPollInterval = setInterval(() => loadSensorTelemetry(agentId), 5000);
 }
 
+function toggleSensorAlertsOnly() {
+    sensorAlertsOnly = document.getElementById("sensor-alerts-only").checked;
+    if (selectedSensorId) {
+        sensorEvents = [];
+        document.getElementById("sensor-feed-body").innerHTML = '<p class="no-data" style="padding:20px;">Loading...</p>';
+        loadSensorTelemetry(selectedSensorId);
+    }
+}
+
 function loadSensorTelemetry(agentId) {
-  authFetch(`/api/edr-agents/${agentId}/telemetry?limit=50`)
+  // alerts=1: the server returns the newest 50 events scoring >= 0.70, however much noise there is.
+  const alertsParam = sensorAlertsOnly ? "&alerts=1" : "";
+  authFetch(`/api/edr-agents/${agentId}/telemetry?limit=50${alertsParam}`)
     .then(r => r.json())
     .then(events => {
-      const body = document.getElementById("sensor-feed-body");
+      if (agentId !== selectedSensorId) return;
+      if (alertsParam !== (sensorAlertsOnly ? "&alerts=1" : "")) return;  // toggle changed mid-request
+      sensorEvents = Array.isArray(events) ? events : [];
+      renderSensorFeed();
+    })
+    .catch(() => {
+      document.getElementById("sensor-feed-body").innerHTML =
+        '<p class="no-data" style="padding:20px;">Could not load telemetry</p>';
+    });
+}
 
-      if (!Array.isArray(events) || events.length === 0) {
-        body.innerHTML = '<p class="no-data" style="padding:20px;">No telemetry events yet</p>';
+function renderSensorFeed() {
+      const body = document.getElementById("sensor-feed-body");
+      const events = sensorEvents;
+
+      if (events.length === 0) {
+        const msg = sensorAlertsOnly ? "No alerts from this sensor" : "No telemetry events yet";
+        body.innerHTML = `<p class="no-data" style="padding:20px;">${msg}</p>`;
         return;
       }
 
       const shouldAutoScroll = body.scrollTop + body.clientHeight >= body.scrollHeight - 50;
+      const previousScroll = body.scrollTop;
       body.innerHTML = events.slice().reverse().map(ev => {
         const time = new Date(ev.timestamp).toLocaleTimeString('en-GB', {
           hour: '2-digit', minute: '2-digit', second: '2-digit'
@@ -124,8 +162,10 @@ function loadSensorTelemetry(agentId) {
         const scoreText = score > 0 ? score.toFixed(2) : "";
         const alertLabel = isAlert ? " ALERT" : "";
 
+        const id = String(ev.id);
+
         return `
-          <div class="telemetry-row">
+          <div class="telemetry-row" data-event-id="${escapeHTML(id)}" title="Click for details">
             <span class="telemetry-time">${time}</span>
             <span class="telemetry-badge ${badgeClass}">${badgeLetter}</span>
             <span class="telemetry-desc">${desc}</span>
@@ -133,12 +173,7 @@ function loadSensorTelemetry(agentId) {
           </div>
         `;
       }).join('');
-      if (shouldAutoScroll) body.scrollTop = body.scrollHeight;
-    })
-    .catch(() => {
-      document.getElementById("sensor-feed-body").innerHTML =
-        '<p class="no-data" style="padding:20px;">Could not load telemetry</p>';
-    });
+      body.scrollTop = shouldAutoScroll ? body.scrollHeight : previousScroll;
 }
 
 function formatTelemetryDesc(ev) {
@@ -208,3 +243,51 @@ function getTelemetryScore(ev) {
 function escapeHtml(str) {
     return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
+
+// ---- Event details window ----
+
+function openSensorEventModal(ev) {
+    const data = ev.data || {};
+    const inner = data.data || data;
+    const score = getTelemetryScore(ev);
+    const when = ev.timestamp ? new Date(ev.timestamp).toLocaleString('en-GB') : "-";
+    const dest = inner.dest_ip ? `${inner.dest_ip}${inner.dest_port ? ":" + inner.dest_port : ""}` : "";
+
+    // Label, value. Rows with no value are left out.
+    const fields = [
+        ["Time", when],
+        ["Type", [ev.event_type, ev.event_subtype].filter(Boolean).join(" / ")],
+        ["Program", inner.process_name || inner.name || inner.file_name || ""],
+        ["Score", score > 0 ? `${score.toFixed(2)}${score >= 0.7 ? " (alert)" : ""}` : ""],
+        ["Severity", ev.severity || ""],
+        ["Reason", inner.verdict_reason || ""],
+        ["Action taken", inner.auto_response_action || ""],
+        ["Path", inner.image_path || inner.file_path || inner.path || ""],
+        ["Command line", inner.command_line || inner.cmdline || ""],
+        ["Parent", inner.parent_name || ""],
+        ["PID", inner.pid != null ? String(inner.pid) : ""],
+        ["Connection", dest],
+        ["Signed by", inner.authenticode_publisher || ""],
+        ["SHA-256", inner.sha256 || inner.file_hash || ""],
+    ].filter(([, value]) => value !== "" && value != null);
+
+    document.getElementById("sensor-event-modal-title").textContent =
+        `${(ev.event_type || "event").toUpperCase()} · ${inner.process_name || inner.name || inner.file_name || "event"}`;
+
+    document.getElementById("sensor-event-modal-body").innerHTML = `
+        <dl class="sensor-event-fields">
+            ${fields.map(([label, value]) => `<dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd>`).join("")}
+        </dl>
+        <div class="sensor-event-raw-label">Raw event</div>
+        <pre class="sensor-event-raw">${escapeHTML(JSON.stringify(ev, null, 2))}</pre>
+    `;
+    document.getElementById("sensor-event-modal").classList.add("open");
+}
+
+function closeSensorEventModal() {
+    document.getElementById("sensor-event-modal").classList.remove("open");
+}
+
+document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeSensorEventModal();
+});

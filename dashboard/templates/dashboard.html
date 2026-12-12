@@ -387,10 +387,7 @@
             </div>
             <div id="edr-actions-telemetry-categories" role="tablist" aria-label="Telemetry categories" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px;">
               <button type="button" role="tab" aria-selected="true" data-telemetry-category="All" onclick="setTelemetryCategory('All')" style="background:rgba(217,184,255,0.14); border:1px solid #D9B8FF; color:#D9B8FF; padding:5px 8px; border-radius:4px; cursor:pointer; font:inherit; font-size:10px;">All</button>
-              <button type="button" role="tab" aria-selected="false" data-telemetry-category="Telemetry" onclick="setTelemetryCategory('Telemetry')" style="background:#1d1a38; border:1px solid rgba(217,184,255,0.45); color:#8cb6ff; padding:5px 8px; border-radius:4px; cursor:pointer; font:inherit; font-size:10px;">Telemetry</button>
-              <button type="button" role="tab" aria-selected="false" data-telemetry-category="Suspicious" onclick="setTelemetryCategory('Suspicious')" style="background:#1d1a38; border:1px solid rgba(217,184,255,0.45); color:#8cb6ff; padding:5px 8px; border-radius:4px; cursor:pointer; font:inherit; font-size:10px;">Suspicious</button>
-              <button type="button" role="tab" aria-selected="false" data-telemetry-category="Threat" onclick="setTelemetryCategory('Threat')" style="background:#1d1a38; border:1px solid rgba(217,184,255,0.45); color:#8cb6ff; padding:5px 8px; border-radius:4px; cursor:pointer; font:inherit; font-size:10px;">Threat</button>
-              <button type="button" role="tab" aria-selected="false" data-telemetry-category="Informational" onclick="setTelemetryCategory('Informational')" style="background:#1d1a38; border:1px solid rgba(217,184,255,0.45); color:#8cb6ff; padding:5px 8px; border-radius:4px; cursor:pointer; font:inherit; font-size:10px;">Informational</button>
+              <button type="button" role="tab" aria-selected="false" data-telemetry-category="Alerts" onclick="setTelemetryCategory('Alerts')" style="background:#1d1a38; border:1px solid rgba(217,184,255,0.45); color:#8cb6ff; padding:5px 8px; border-radius:4px; cursor:pointer; font:inherit; font-size:10px;">Alerts</button>
             </div>
             <div id="edr-actions-telemetry-list" style="display:flex; flex-direction:column; gap:8px;">
               <div style="padding:16px; border:1px dashed #2d2855; border-radius:6px; color:#5e5882;">
@@ -487,7 +484,10 @@
                 <strong id="sensor-feed-hostname"></strong>
                 <span id="sensor-feed-os" style="color:var(--fg-dim); font-size:12px; margin-left:8px;"></span>
               </div>
-              <span class="live-dot">● Live</span>
+              <div style="display:flex; align-items:center; gap:14px;">
+                <label class="sensor-alerts-toggle"><input type="checkbox" id="sensor-alerts-only" onchange="toggleSensorAlertsOnly()"> Alerts only</label>
+                <span class="live-dot">● Live</span>
+              </div>
             </div>
             <div id="sensor-feed-body" class="logs-sensor-feed-body">
               <p class="no-data">Select a sensor to view its activity</p>
@@ -585,6 +585,17 @@
         </table>
       </div>
     </section>
+
+    <!-- Sensor event details (Logs → Live Sensor Activity → click a row) -->
+    <div id="sensor-event-modal" class="sensor-event-modal" onclick="if (event.target === this) closeSensorEventModal()">
+      <div class="sensor-event-modal-box" role="dialog" aria-modal="true" aria-labelledby="sensor-event-modal-title">
+        <div class="sensor-event-modal-head">
+          <strong id="sensor-event-modal-title">Event details</strong>
+          <button type="button" class="sensor-event-modal-close" onclick="closeSensorEventModal()" aria-label="Close">&times;</button>
+        </div>
+        <div id="sensor-event-modal-body" class="sensor-event-modal-body"></div>
+      </div>
+    </div>
 
     <!-- Agent Log Terminal Modal -->
     <div id="agent-logs-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.82); z-index:1000; align-items:center; justify-content:center;">
