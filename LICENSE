@@ -1,0 +1,21 @@
+Copyright (c) 2026 Eduardo Nobre. All rights reserved.
+
+This repository (Vigilon XDR Platform) is published for viewing and reference only.
+
+No licence is granted. You may not use, copy, modify, merge, publish, distribute,
+sublicense or sell any part of this software, its trained models, or its
+documentation, in whole or in part, without the prior written permission of the
+copyright holder.
+
+Viewing this repository and forking it on GitHub are allowed only as far as the
+GitHub Terms of Service require for public repositories. A fork does not grant any
+right to use or redistribute the code outside GitHub.
+
+Third-party components included in this repository (for example
+dashboard/static/js/vendor/socket.io.min.js) remain under their own licences.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
+IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY ARISING FROM THE SOFTWARE OR ITS USE.
+
+For permission requests: team@vigilon.dev
