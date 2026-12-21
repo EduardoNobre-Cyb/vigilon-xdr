@@ -120,6 +120,20 @@ async function openReviewModal(threatId) {
   }
 }
 
+// What the sensor saw: the computer, when, and the EDR event's fields (empty for log-based threats).
+function threatEventBlock(data) {
+  const head = [
+    ["Computer", data.hostname ? `${data.hostname}${data.os_type ? ` (${data.os_type})` : ""}` : ""],
+    ["Detected", data.timestamp ? new Date(data.timestamp).toLocaleString("en-GB") : ""],
+  ].filter(([, value]) => value);
+  const fields = head.concat(data.event ? sensorEventFields(data.event) : []);
+  if (!fields.length) return "";
+  return `
+    <div class="sensor-event-raw-label">What the sensor saw</div>
+    ${fieldsHTML(fields)}
+    ${data.event ? `<details><summary class="sensor-event-raw-label">Raw event</summary><pre class="sensor-event-raw">${escapeHTML(JSON.stringify(data.event, null, 2))}</pre></details>` : ""}`;
+}
+
 async function loadNeedsReviewModal(threatId) {
   const modal = document.getElementById("review-modal");
   const body = document.getElementById("review-modal-body");
@@ -146,6 +160,7 @@ async function loadNeedsReviewModal(threatId) {
     <p>${contextLabel}</p>
     <p><small style="color:#888;">Source: ${originLabel}</small></p>
     <p>${data.vulnerability_description || ""}</p>
+    ${threatEventBlock(data)}
 
     <label style="color:#7c6bf0; font-size:14px; display:block; margin-bottom:8px; margin-top:12px;">Final Classification</label>
     <select id="review-final-type" onchange="toggleCustomThreatInput()" style="width:100%; margin-bottom:10px; background:#1d1a38; border:1px solid #2d2855; color:#e0ddf0; padding:8px 10px; border-radius:3px; font-family:'Share Tech Mono','Courier New',monospace; font-size:13px;">
@@ -195,6 +210,7 @@ async function loadRecentThreatReviewModal(threatId) {
     <p>${contextLabel}</p>
     <p><small style="color:#888;">Source: ${originLabel}</small></p>
     <p>${data.vulnerability_description || ""}</p>
+    ${threatEventBlock(data)}
 
     <label style="color:#7c6bf0; font-size:14px; display:block; margin-bottom:8px; margin-top:12px;">Confirm or Change Classification</label>
     <select id="review-final-type" onchange="toggleCustomThreatInput()" style="width:100%; margin-bottom:10px; background:#1d1a38; border:1px solid #2d2855; color:#e0ddf0; padding:8px 10px; border-radius:3px; font-family:'Share Tech Mono','Courier New',monospace; font-size:13px;">

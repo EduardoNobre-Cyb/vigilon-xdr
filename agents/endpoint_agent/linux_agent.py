@@ -46,7 +46,7 @@ except ImportError:
 
 # Configuration
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:5000")
-AGENT_VERSION = "2.0.3"
+AGENT_VERSION = "2.0.4"
 TELEMETRY_BATCH_SIZE = 10
 TELEMETRY_BUFFER_MAX = 5000
 TELEMETRY_BATCH_TIMEOUT = 5
@@ -586,6 +586,34 @@ def _build_watched_dirs_linux() -> list:
 
 WATCHED_DIRS_LINUX = _build_watched_dirs_linux()
 
+DELETE_PROTECTED_DIRS = ("/opt/vigilon-edr/", "/var/vigilon-edr/")
+
+def delete_refusal(file_path: str) -> Optional[str]:
+    if not file_path:
+        return "no file path was given"
+    real = os.path.realpath(file_path)
+    if not os.path.isfile(real):
+        return "it isn't a file, or it's already gone"
+    watched = tuple(os.path.realpath(d).rstrip("/") + "/" for d in WATCHED_DIRS_LINUX)
+    if not real.startswith(watched):
+        return "it's outside the folders Vigilon watches"
+    if real.startswith(DELETE_PROTECTED_DIRS):
+        return "it's in a protected folder"
+    return None
+
+def sha256_of(file_path: str, tries: int = 3) -> Optional[str]:
+    for attempt in range(tries):
+        try:
+            digest = hashlib.sha256()
+            with open(file_path, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest()
+        except OSError:
+            if attempt < tries - 1:
+                time.sleep(0.2)
+    return None
+
 FILE_SCAN_MIN_SIZE = 1024
 FILE_SCAN_MAX_SIZE = 100_000_000
 FILE_SCAN_MIN_SCORE = 0.0
@@ -681,19 +709,16 @@ class FileMonitor:
                 score,
             )
 
-            try:
-                file_hash = hashlib.sha256(open(file_path, "rb").read()).hexdigest()
-            except (OSError, PermissionError):
-                file_hash = ""
+            file_hash = sha256_of(file_path)
 
             event_data = {
                 "file_path": file_path,
                 "file_name": os.path.basename(file_path),
                 "file_size": file_size,
-                "file_hash": f"sha256:{file_hash}",
+                "file_hash": f"sha256:{file_hash}" if file_hash else None,
                 "entropy": round(features.get("whole_file_entropy", 0), 4),
                 "num_sections": int(features.get("num_sections", 0)),
-                "suspicious_imports": int(features.get("has_signature", 0)),
+                "suspicious_imports": int(features.get("suspicious_import_count", 0)),
                 "is_pe": not is_document and bool(features.get("is_exe", 0) or features.get("is_dll", 0)),
                 "is_document": is_document,
                 "writable_executable_sections": int(features.get("writable_executable_sections", 0)),
@@ -887,6 +912,16 @@ class LinuxEndpointAgent:
                 else:
                     shutil.move(quarantine_match, original_path)
                     result_message = f"File restored to {original_path}"
+
+            elif action_type == "delete_file":
+                file_path = action_params.get("file_path", "")
+                refusal = delete_refusal(file_path)
+                if refusal:
+                    raise ValueError(f"Delete refused: {refusal}")
+                os.remove(os.path.realpath(file_path))
+                result_message = f"Deleted {file_path}"
+                logger.warning("ACTION: %s was deleted from the dashboard", file_path)
+                self.desktop.action_done("Vigilon: a file was deleted", f"{os.path.basename(file_path)} was deleted from the Vigilon dashboard.")
 
             elif action_type == "delete_quarantine":
                 file_name = action_params.get("file_name", "")

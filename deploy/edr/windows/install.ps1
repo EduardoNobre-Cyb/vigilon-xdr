@@ -49,11 +49,18 @@ if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*run-agent.ps1*" -or $_.CommandLine -like "*windows_agent.py*" } | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
+function Test-PythonVersion([string]$Exe) {
+    $version = & $Exe -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>$null | Select-Object -First 1
+    return ($version -in @("3.11", "3.12", "3.13"))
+}
 if (-not $Python) {
     $found = Get-Command python -ErrorAction SilentlyContinue
-    if ($found -and $found.Source -notlike "*\WindowsApps\*") {
+    if ($found -and $found.Source -notlike "*\WindowsApps\*" -and (Test-PythonVersion $found.Source)) {
         $Python = $found.Source
     } else {
+        if ($found -and $found.Source -notlike "*\WindowsApps\*") {
+            Write-Host "Not using $($found.Source): the sensor needs Python 3.11 to 3.13"
+        }
         $Python = "C:\Program Files\Python312\python.exe"
         if (-not (Test-Path $Python)) {
             Write-Host "Python not found. Installing Python 3.12 for all users with winget..."
@@ -76,6 +83,9 @@ $realHome = & $Python -c "import sys; print(sys.base_exec_prefix)" 2>$null | Sel
 if ($realHome) {
     $realPython = Join-Path $realHome.Trim() "python.exe"
     if (Test-Path $realPython) { $Python = $realPython }
+}
+if (-not (Test-PythonVersion $Python)) {
+    throw "$Python is not Python 3.11 to 3.13. Install Python 3.12 for all users or pass -Python C:\path\to\python.exe"
 }
 Write-Host "Using Python: $Python"
 

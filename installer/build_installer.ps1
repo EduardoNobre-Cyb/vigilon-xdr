@@ -26,6 +26,7 @@ Get-ChildItem -Path $Stage -Recurse -Include *.bak, __pycache__ | Remove-Item -R
 
 & $Python -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --uac-admin `
     --name VigilonSensorInstaller `
+    --icon "$Root\installer\vigilon-owl.ico" `
     --runtime-tmpdir "%ProgramFiles%\Vigilon Setup" `
     --add-data "$Stage;payload" `
     --distpath "$Root\installer\dist" `

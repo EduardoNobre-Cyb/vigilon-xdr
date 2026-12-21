@@ -663,14 +663,15 @@ TRUSTED_PUBLISHERS = {
 
 AUTHENTICODE_PS = (
     'Get-AuthenticodeSignature -LiteralPath $env:VIGILON_SIG_PATH'
-    ' | Select-Object Status,'
-    ' @{N="CN";E={($_.SignerCertificate.Subject -split ",")[0] -replace "CN=",""}}'
+    ' | Select-Object Status, '
+    ' @{N="CN";E={if ($_.SignerCertificate) {$_.SignerCertificate.GetNameInfo("SimpleName", $false)} else {""}}}'
     ' | ConvertTo-Json'
 )
+
 AUTHENTICODE_ARGS = ["powershell", "-NoProfile", "-NonInteractive", "-Command", AUTHENTICODE_PS]
 
 def verify_authenticode(file_path: str) -> dict:
-    result = {"signed": False, "valid": False, "trusted": False, "publisher": ""}
+    result = {"signed": False, "valid": False, "trusted": False, "publisher": "", "checked": False}
 
     if os.name == "nt":
         try:
@@ -683,6 +684,7 @@ def verify_authenticode(file_path: str) -> dict:
             if out.returncode == 0 and out.stdout.strip():
                 import json
                 data = json.loads(out.stdout)
+                result["checked"] = data.get("Status") in (0, 2, 3, 4, 5, 6)
                 if data.get("Status") == 0:  # 0 = Valid
                     result["signed"] = True
                     result["valid"] = True

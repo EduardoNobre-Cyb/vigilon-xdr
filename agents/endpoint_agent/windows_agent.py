@@ -51,7 +51,7 @@ except ImportError:
     HAS_WIN32FILE = False
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:5000")
-AGENT_VERSION = "2.0.3"
+AGENT_VERSION = "2.0.4"
 TELEMETRY_BATCH_SIZE = 50
 TELEMETRY_BUFFER_MAX = 5000
 TELEMETRY_BATCH_TIMEOUT = 5
@@ -64,6 +64,8 @@ AUTO_RESPONSE_QUARANTINE_THRESHOLD = 0.75
 QUARANTINE_DIR_WINDOWS = r"C:\ProgramData\Vigilon EDR\quarantine"
 PROCESS_COLLECTOR = os.getenv("PROCESS_COLLECTOR", "polling").lower()
 HEARTBEAT_INTERVAL = 30
+CONNECT_WAIT_TIMEOUT = 10
+ACK_TIMEOUT = 120
 EDR_API_KEY = os.getenv("EDR_API_KEY", "").strip()
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
@@ -335,7 +337,10 @@ class NetworkMonitor:
             return False
         key = (path.lower(), info.st_mtime_ns, info.st_size)
         if key not in self._signature_cache:
-            self._signature_cache[key] = verify_authenticode(path)["valid"]
+            auth = verify_authenticode(path)
+            if not auth["checked"]:
+                return False
+            self._signature_cache[key] = auth["valid"]
         return self._signature_cache[key]
 
     def _is_loopback_abuse(self, event_data: Dict) -> bool:
@@ -456,9 +461,9 @@ FILE_SKIP_PATH_FRAGMENTS = {
 }
 
 AUTHENTICODE_DAMPEN_FACTOR = 0.4
+RESOURCE_ONLY_MAX_SCORE = 0.5
+SIGNATURE_CACHE_MAX = 5000
 
-# The sensor's own helper commands: the signature check and the popup (desktop_notify.py).
-# Matched on the WHOLE command line, so malware can't get skipped by including this text.
 OWN_COMMAND_LINES = {
     subprocess.list2cmdline(AUTHENTICODE_ARGS).lower(),
     subprocess.list2cmdline([
@@ -515,11 +520,98 @@ def free_path(path: str) -> str:
         number += 1
     return candidate
 
+def sha256_of(file_path: str, tries: int = 3) -> Optional[str]:
+    for attempt in range(tries):
+        try:
+            digest = hashlib.sha256()
+            with open(file_path, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest()
+        except OSError:
+            if attempt < tries - 1:
+                time.sleep(0.2)
+    return None
+
+ALLOWLIST_KEY = r"SOFTWARE\ThreatDefense"
+ALLOWLIST_VALUE = "AllowedHashes"
+ALLOWLIST_RELOAD_SECONDS = 300
+_SHA256_TEXT = re.compile(r"[0-9a-f]{64}")
+
+class HashAllowList:
+    def __init__(self):
+        self._hashes = set()
+        self._loaded_at = 0.0
+        self._lock = threading.Lock()
+
+    def _load(self) -> set:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, ALLOWLIST_KEY, 0, winreg.KEY_READ) as key:
+                values, _ = winreg.QueryValueEx(key, ALLOWLIST_VALUE)
+        except FileNotFoundError:
+            return set()
+        except OSError as e:
+            logger.warning("Can't read the hash allowlist: %s", e)
+            return self._hashes
+        if isinstance(values, str):
+            values = values.split()
+        hashes = {value.strip().lower() for value in values}
+        return {value for value in hashes if _SHA256_TEXT.fullmatch(value)}
+
+    def contains(self, sha256: Optional[str]) -> bool:
+        if not sha256:
+            return False
+        with self._lock:
+            if time.time() - self._loaded_at > ALLOWLIST_RELOAD_SECONDS:
+                self._hashes = self._load()
+                self._loaded_at = time.time()
+            return sha256.lower() in self._hashes
+
+    def change(self, sha256: str, allow: bool) -> bool:
+        value = (sha256 or "").strip().lower()
+        if not _SHA256_TEXT.fullmatch(value):
+            raise ValueError(f"not a SHA-256 hash: {sha256!r}")
+        with self._lock:
+            hashes = self._load()
+            if (value in hashes) == allow:
+                self._hashes, self._loaded_at = hashes, time.time()
+                return False
+            hashes = (hashes | {value}) if allow else (hashes - {value})
+            with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, ALLOWLIST_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, ALLOWLIST_VALUE, 0, winreg.REG_MULTI_SZ, sorted(hashes))
+            self._hashes, self._loaded_at = hashes, time.time()
+            return True
+
+HASH_ALLOWLIST = HashAllowList()
+
+DELETE_PROTECTED_DIRS = tuple(
+    os.path.normcase(os.path.realpath(path)).rstrip("\\") + "\\"
+    for path in [
+        r"C:\ProgramData\Microsoft",
+        r"C:\ProgramData\Vigilon EDR",
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    ]
+)
+
+def delete_refusal(file_path: str) -> Optional[str]:
+    if not file_path:
+        return "no file path was given"
+    real = os.path.normcase(os.path.realpath(file_path))
+    if not os.path.isfile(real):
+        return "it isn't a file, or it's already gone"
+    watched = tuple(os.path.normcase(os.path.realpath(d)).rstrip("\\") + "\\" for d in WATCHED_DIRS_WINDOWS)
+    if not real.startswith(watched):
+        return "it's outside the folders Vigilon watches"
+    if real.startswith(DELETE_PROTECTED_DIRS):
+        return "it's in a protected folder"
+    return None
+
 class FileMonitor:
     def __init__(self, ml_manager: MLModelManager):
         self.ml_manager = ml_manager
         self.scanned_paths = set()
         self.dir_handles = {}
+        self.signature_cache = {}
         self.pending_events = deque()
         self.waiting = {}
         self._monitor_thread = None
@@ -601,6 +693,18 @@ class FileMonitor:
                 ready.append(path)
         return ready
 
+    def _signature(self, file_path: str, file_hash: Optional[str]) -> dict:
+        if file_hash and file_hash in self.signature_cache:
+            return self.signature_cache[file_hash]
+        auth = verify_authenticode(file_path)
+        if not auth["checked"]:
+            auth = verify_authenticode(file_path)
+        if auth["checked"] and file_hash:
+            if len(self.signature_cache) >= SIGNATURE_CACHE_MAX:
+                self.signature_cache.clear()
+            self.signature_cache[file_hash] = auth
+        return auth
+
     def poll(self) -> list:
         events = []
 
@@ -631,6 +735,8 @@ class FileMonitor:
             if elf_kind == 1:
                 continue
 
+            file_hash = sha256_of(file_path)
+
             score, features = self.ml_manager.score_file(file_path)
             is_document = False
             if score is None:
@@ -642,11 +748,20 @@ class FileMonitor:
                 logger.info("Office file with nothing active inside: %s model=%.2f", file_path, score)
                 score = DOC_PASSIVE_MAX_SCORE
 
-            auth_info = {"signed": False, "valid": False, "trusted": False, "publisher": ""}
+            resource_only = (
+                not is_document and features.get("code_size", 1) == 0 and features.get("total_imports", 1) == 0 and features.get("entry_point", 1) == 0
+            )
+            if resource_only and score > RESOURCE_ONLY_MAX_SCORE:
+                logger.info("Resource-only PE (no code): %s model=%.2f", file_path, score)
+                score = RESOURCE_ONLY_MAX_SCORE
+
+            if HASH_ALLOWLIST.contains(file_hash):
+                logger.info("File hash is on the allowlist: %s model=%.2f", file_path, score)
+                score = 0.0
+
+            auth_info = {"signed": False, "valid": False, "trusted": False, "publisher": "", "checked": True}
             if not is_document and score >= 0.3:
-                auth_info = verify_authenticode(file_path)
-                if not auth_info["valid"] and score >= CONFIDENCE_THRESHOLD_ALERT:
-                    auth_info = verify_authenticode(file_path)
+                auth_info = self._signature(file_path, file_hash)
                 if auth_info["trusted"]:
                     original_score = score
                     score = score * AUTHENTICODE_DAMPEN_FACTOR
@@ -662,17 +777,11 @@ class FileMonitor:
                 score,
             )
 
-            try:
-                with open(file_path, "rb") as fh:
-                    file_hash = hashlib.sha256(fh.read()).hexdigest()
-            except (OSError, PermissionError):
-                file_hash = ""
-
             event_data = {
                 "file_path": file_path,
                 "file_name": os.path.basename(file_path),
                 "file_size": file_size,
-                "file_hash": f"sha256:{file_hash}",
+                "file_hash": f"sha256:{file_hash}" if file_hash else None,
                 "entropy": round(features.get("whole_file_entropy", 0), 4),
                 "num_sections": int(features.get("num_sections", 0)),
                 "suspicious_imports": int(features.get("suspicious_import_count", 0)),
@@ -695,7 +804,12 @@ class FileMonitor:
 
             response_action = None
             if AUTO_RESPONSE_MODE in ("dry_run", "enforce"):
-                can_quarantine = not is_document and elf_kind == 0 and not is_pyinstaller_library(file_path)
+                # A valid signature (any publisher) still alerts, but only a person decides to move the file.
+                # The same when the signature check got no answer: it might be a signed file.
+                can_quarantine = (
+                    not is_document and elf_kind == 0 and not is_pyinstaller_library(file_path)
+                    and auth_info["checked"] and not auth_info["valid"]
+                )
                 if can_quarantine and score >= AUTO_RESPONSE_QUARANTINE_THRESHOLD:
                     response_action = "quarantine_file"
                 #elif score >= AUTO_RESPONSE_KILL_THRESHOLD:
@@ -785,11 +899,15 @@ MEMORY_KNOWN_JIT_PROCESSES = {
     "textinputhost.exe", "widgetservice.exe", "dllhost.exe", "smartscreen.exe", 
     "windowsterminal.exe", "dwm.exe", "shellhost.exe", "crossdeviceresume.exe", 
     "sppextcomobj.exe", "searchprotocolhost.exe", "lockapp.exe", "audiodg.exe",
+    "ngentask.exe", "ngen.exe", "mscorsvw.exe"
 }
 
 MEMORY_SCORE_ALERT = 0.95
 MEMORY_SCORE_SIGNED = 0.35
 RUNTIMEBROKER_SMALL_RWX = 65536
+TASKHOSTW_SMALL_RWX = 262144
+SIGNATURE_NO_ANSWER = "signature check got no answer"
+SIGNATURE_MAX_MISSES = 3
 
 
 _WINDOWS_DIR = os.environ.get("SystemRoot", r"C:\Windows").lower().rstrip("\\") + "\\"
@@ -803,6 +921,11 @@ _PROGRAM_DIRS = tuple(
     ]
 )
 
+SMALL_RWX_LIMITS = {
+    _WINDOWS_DIR + "system32\\runtimebroker.exe": RUNTIMEBROKER_SMALL_RWX,
+    _WINDOWS_DIR + "system32\\taskhostw.exe": TASKHOSTW_SMALL_RWX,
+}
+
 def judge_rwx_process(proc_name: str, image_path: str, check_signature) -> Tuple[Optional[float], str, str]:
     path = (image_path or "").lower()
     in_windows = path.startswith(_WINDOWS_DIR) and not path.startswith((_WINDOWS_TEMP, _DRIVER_STORE))
@@ -815,8 +938,10 @@ def judge_rwx_process(proc_name: str, image_path: str, check_signature) -> Tuple
     if in_windows:
         return MEMORY_SCORE_ALERT, "Windows program that should not use RWX memory", ""
 
-    auth = check_signature(image_path) if image_path else {"valid": False, "publisher": ""}
+    auth = check_signature(image_path) if image_path else {"valid": False, "publisher": "", "checked": True}
     publisher = auth.get("publisher", "")
+    if not auth.get("checked", True):
+        return None, SIGNATURE_NO_ANSWER, ""
     if not auth.get("valid"):
         return MEMORY_SCORE_ALERT, "program has no valid signature", ""
     if publisher == "microsoft windows":
@@ -857,6 +982,8 @@ class MemoryAnomalyMonitor:
         self._findings_queue = deque()
         self._reported = set()          # (pid, start time) of programs already reported
         self._signature_cache = {}      # (path, modified time, size) -> signature result
+        self._signature_misses = {}     # (path, modified time, size) -> number of times signature check failed
+        self._hash_cache = {}           # (path, modified time, size) -> sha256 hash
         self._thread = threading.Thread(target=self._scan_loop, daemon=True)
         self._thread.start()
         logger.info("MemoryAnomalyMonitor started (interval=%ds)", MEMORY_SCAN_INTERVAL)
@@ -901,15 +1028,17 @@ class MemoryAnomalyMonitor:
             image_path = ""
 
         total_size = sum(region[1] for region in regions)
-        if (
-            image_path.lower() == _WINDOWS_DIR + "system32\\runtimebroker.exe"
-            and total_size <= RUNTIMEBROKER_SMALL_RWX
-        ):
+        if total_size <= SMALL_RWX_LIMITS.get(image_path.lower(), -1):
             return
 
         score, reason, publisher = judge_rwx_process(proc_name, image_path, self._check_signature)
+        if reason == SIGNATURE_NO_ANSWER:
+            return
         self._reported.add(key)
         if score is None:
+            return
+        if score > CONFIDENCE_THRESHOLD_ALERT and HASH_ALLOWLIST.contains(self._image_hash(image_path)):
+            logger.info("MEMORY skipped, hash is on the allowlist: %s PID=%d path=%s", proc_name, pid, image_path)
             return
 
         # One event for the whole process. The largest region represents it.
@@ -935,6 +1064,7 @@ class MemoryAnomalyMonitor:
                 "backing_file": backing or "none (private)",
                 "authenticode_publisher": publisher,
                 "verdict_reason": reason,
+                "image_sha256": self._image_hash(image_path) if is_alert else None,
             },
         })
         logger.log(
@@ -970,16 +1100,36 @@ class MemoryAnomalyMonitor:
         try:
             info = os.stat(image_path)
         except OSError:
-            return {"valid": False, "publisher": ""}
+            return {"valid": False, "publisher": "", "checked": True}
 
         cache_key = (image_path.lower(), info.st_mtime_ns, info.st_size)
-        if cache_key not in self._signature_cache:
+        if cache_key in self._signature_cache:
+            return self._signature_cache[cache_key]
+
+        auth = verify_authenticode(image_path)
+        if not auth["checked"]:
             auth = verify_authenticode(image_path)
-            if not auth["valid"]:
-                # A PowerShell timeout looks the same as "unsigned", so check once more.
-                auth = verify_authenticode(image_path)
-            self._signature_cache[cache_key] = auth
-        return self._signature_cache[cache_key]
+        if not auth["checked"]:
+            misses = self._signature_misses.get(cache_key, 0) + 1
+            self._signature_misses[cache_key] = misses
+            if misses < SIGNATURE_MAX_MISSES:
+                return auth
+            auth = {**auth, "checked": True}
+
+        self._signature_misses.pop(cache_key, None)
+        self._signature_cache[cache_key] = auth
+        return auth
+
+    def _image_hash(self, image_path: str) -> Optional[str]:
+        try:
+            info = os.stat(image_path)
+        except OSError:
+            return None
+        cache_key = (image_path.lower(), info.st_mtime_ns, info.st_size)
+        if cache_key not in self._hash_cache:
+            self._hash_cache[cache_key] = sha256_of(image_path)
+        return self._hash_cache[cache_key]
+    
 
     @staticmethod
     def _get_backing(handle, addr: int) -> str:
@@ -1000,8 +1150,12 @@ class MemoryAnomalyMonitor:
 class WindowsEndpointAgent:
     def __init__(self):
         self.agent_id = self._get_or_create_agent_id()
-        self.sio = socketio.Client()
+        # Only run() reconnects. With the library's own reconnect on as well, two threads called connect()
+        # at the same time after a network drop, and the client got stuck for good.
+        self.sio = socketio.Client(reconnection=False)
         self.telemetry_buffer = deque(maxlen=TELEMETRY_BUFFER_MAX)
+        self.last_ack = time.time()
+        self.buffer_full_logged = False
         self.running = False
         self.last_telemetry_send = time.time()
         self.desktop = DesktopNotifier(AUTO_RESPONSE_MODE, BACKEND_URL)
@@ -1031,6 +1185,7 @@ class WindowsEndpointAgent:
         self.sio.on("action_dispatch", self.on_action_dispatch)
         self.sio.on("error", self.on_error)
         self.sio.on("registration_ack", self.updater.registered)
+        self.sio.on("telemetry_ack", self.on_telemetry_ack)
 
     def _get_or_create_agent_id(self) -> str:
         try:
@@ -1050,7 +1205,11 @@ class WindowsEndpointAgent:
         
     def on_connect(self):
         logger.info("Connected to backend")
+        self.last_ack = time.time()
         self.register_agent()
+
+    def on_telemetry_ack(self, data):
+        self.last_ack = time.time()
 
     def on_disconnect(self):
         logger.warning("Disconnected from backend")
@@ -1120,6 +1279,16 @@ class WindowsEndpointAgent:
                     shutil.move(quarantine_match, restore_to)
                     result = f"File restored to {restore_to}" 
 
+            elif action_type == "delete_file":
+                file_path = action_params.get("file_path", "")
+                refusal = delete_refusal(file_path)
+                if refusal:
+                    raise ValueError(f"Delete refused: {refusal}")
+                os.remove(os.path.realpath(file_path))
+                result = f"Deleted {file_path}"
+                logger.warning("ACTION: %s was deleted from the dashboard", file_path)
+                self.desktop.action_done("Vigilon: a file was deleted", f"{os.path.basename(file_path)} was deleted from the Vigilon dashboard.")
+
             elif action_type == "delete_quarantine":
                 file_name = action_params.get("file_name", "")
                 quarantine_match = find_in_quarantine(QUARANTINE_DIR_WINDOWS, file_name)
@@ -1128,6 +1297,17 @@ class WindowsEndpointAgent:
                     result = f"Deleted {file_name}"
                 else:
                     result = f"File not found: {file_name}"
+
+            elif action_type in ("allow_hash", "unallow_hash"):
+                sha256 = action_params.get("sha256", "")
+                program = action_params.get("program") or "this program"
+                allow = action_type == "allow_hash"
+                changed = HASH_ALLOWLIST.change(sha256, allow)
+                if allow:
+                    result = f"Allowlisted {program}" if changed else f"{program} was already allowlisted"
+                else:
+                    result = f"Removed {program} from the allowlist" if changed else f"{program} wasn't on the allowlist"
+                logger.warning("ACTION: hash %s %s from the dashboard (%s)", sha256, "allowed" if allow else "removed", program)
 
             else:
                 result = f"Unknown action: {action_type}"
@@ -1207,6 +1387,9 @@ class WindowsEndpointAgent:
             try:
                 events = self.collect_telemetry()
                 for event in events:
+                    if len(self.telemetry_buffer) == TELEMETRY_BUFFER_MAX and not self.buffer_full_logged:
+                        logger.warning("Telemetry buffer full (%d events): the oldest are dropped until the backend is back", TELEMETRY_BUFFER_MAX)
+                        self.buffer_full_logged = True
                     self.telemetry_buffer.append(event)
                     self.desktop.telemetry_event(event)
                 self.desktop.tick()
@@ -1246,6 +1429,7 @@ class WindowsEndpointAgent:
                 logger.error(f"Telemetry send error: {e}")
                 self.telemetry_buffer.extendleft(reversed(events))
                 return
+        self.buffer_full_logged = False
 
     def _send_heartbeat(self):
         if not self.sio.connected:
@@ -1259,6 +1443,12 @@ class WindowsEndpointAgent:
         except Exception as e:
             logger.error(f"Heartbeat error: {e}")
 
+    def _reset_connection(self):
+        try:
+            self.sio.eio.disconnect(abort=True)
+        except Exception as e:
+            logger.debug(f"Resetting the connection: {e}")
+
     def run(self):
         self.running = True
         logger.info(f"Starting Windows endpoint agent {self.agent_id}")
@@ -1269,14 +1459,22 @@ class WindowsEndpointAgent:
         while self.running:
             try:
                 if not self.sio.connected:
-                    self.sio.connect(BACKEND_URL, transports=["polling"])
+                    if self.sio.eio.state != "disconnected":
+                        logger.warning(f"Connection stuck in state '{self.sio.eio.state}', resetting it")
+                        self._reset_connection()
+                    self.sio.connect(BACKEND_URL, transports=["polling"], wait_timeout=CONNECT_WAIT_TIMEOUT)
+                elif time.time() - self.last_ack > ACK_TIMEOUT:
+                    logger.warning(f"No answer from the backend for {ACK_TIMEOUT} s, reconnecting...")
+                    self._reset_connection()
+                    continue
                 time.sleep(1)
             except KeyboardInterrupt:
                 break
             except Exception as e:
                 logger.error(f"Connection failed: {e}")
+                self._reset_connection()
                 logger.info("Reconnecting in 10 seconds...")
-                for _ in range(10):          
+                for _ in range(10):
                     if not self.running:
                         break
                     time.sleep(1)

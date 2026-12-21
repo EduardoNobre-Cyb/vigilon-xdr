@@ -1,5 +1,18 @@
 [
   {
+    "version": "2.0.4",
+    "date": "2026-12-20",
+    "notes": [
+      "The sensor now reconnects by itself after a bad internet connection.",
+      "Fewer files moved to quarantine by mistake during app and game updates.",
+      "Fewer false alarms from games, creative apps and Windows updates.",
+      "EDR Actions: new Delete File button. It asks before deleting.",
+      "Threat Intelligence: click any recent threat to see its full details, and Review now shows what the sensor saw.",
+      "Logs: events from earlier days now show their date.",
+      "The Windows installer now picks a Python version that works."
+    ]
+  },
+  {
     "title": "Dashboard update",
     "date": "2026-12-12",
     "notes": [

@@ -515,7 +515,7 @@ h1, h2, h3, h4 {
 
 .telemetry-row {
   display: grid;
-  grid-template-columns: 70px 24px 1fr auto;
+  grid-template-columns: 112px 24px 1fr auto;
   gap: 10px;
   align-items: center;
   padding: 6px 16px;
@@ -1894,3 +1894,9 @@ tr:hover {
 /* Updates page */
 .update-date { font-size: 12px; color: var(--fg-dim); margin: -8px 0 10px; }
 .update-notes { margin: 0; padding-left: 20px; line-height: 1.6; }
+
+/* Part J (2.0.4): Recent Threat Activity rows open their details */
+#threat-list .threat-item[data-threat-id] { cursor: pointer; transition: background 0.15s; }
+#threat-list .threat-item[data-threat-id]:hover { background: rgba(169, 155, 255, 0.08); }
+#review-modal-body .sensor-event-fields { margin: 4px 0 10px; }
+#review-modal-body details summary { cursor: pointer; }

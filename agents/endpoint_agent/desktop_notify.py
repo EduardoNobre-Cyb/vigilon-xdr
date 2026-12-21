@@ -80,7 +80,8 @@ def _show_linux(title, body, urgent, open_url, open_label, app) -> None:
         f"--hint=string:desktop-entry:{info['desktop_entry']}",
         f"--urgency={'critical' if urgent else 'normal'}",
     ]
-    text = [title, html.escape(body, quote=False)]
+    # notify-send unescapes backslashes (\n, \t, \v...), which mangles Windows paths. Doubling them keeps them as typed.
+    text = [title.replace("\\", "\\\\"), html.escape(body, quote=False).replace("\\", "\\\\")]
     if open_url:
         threading.Thread(target=_linux_with_button, args=(command, text, open_url, open_label, env), daemon=True).start()
     else:

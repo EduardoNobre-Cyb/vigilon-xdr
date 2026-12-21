@@ -138,9 +138,7 @@ function renderSensorFeed() {
       const shouldAutoScroll = body.scrollTop + body.clientHeight >= body.scrollHeight - 50;
       const previousScroll = body.scrollTop;
       body.innerHTML = events.slice().reverse().map(ev => {
-        const time = new Date(ev.timestamp).toLocaleTimeString('en-GB', {
-          hour: '2-digit', minute: '2-digit', second: '2-digit'
-        });
+        const time = formatEventTime(ev.timestamp);
 
         const type = (ev.event_type || "").toLowerCase();
         const badgeLetter = type === "process" ? "P"
@@ -233,8 +231,9 @@ function formatTelemetryDesc(ev) {
 }
 
 function getTelemetryScore(ev) {
-    if (ev.malware_confidence != null && ev.malware_confidence > 0) return ev.malware_confidence;
-    if (ev.network_risk_score != null && ev.network_risk_score > 0) return ev.network_risk_score;
+    if (ev.malware_confidence != null || ev.network_risk_score != null) {
+        return Math.max(ev.malware_confidence ?? 0, ev.network_risk_score ?? 0);
+    }    
     const data = ev.data || {};
     if (data.ml_score != null) return data.ml_score;
     return 0;
@@ -246,7 +245,8 @@ function escapeHtml(str) {
 
 // ---- Event details window ----
 
-function openSensorEventModal(ev) {
+// Label/value rows for one sensor event. Also used by the threat details windows (review.js, dashboard-data.js).
+function sensorEventFields(ev) {
     const data = ev.data || {};
     const inner = data.data || data;
     const score = getTelemetryScore(ev);
@@ -254,7 +254,7 @@ function openSensorEventModal(ev) {
     const dest = inner.dest_ip ? `${inner.dest_ip}${inner.dest_port ? ":" + inner.dest_port : ""}` : "";
 
     // Label, value. Rows with no value are left out.
-    const fields = [
+    return [
         ["Time", when],
         ["Type", [ev.event_type, ev.event_subtype].filter(Boolean).join(" / ")],
         ["Program", inner.process_name || inner.name || inner.file_name || ""],
@@ -268,8 +268,18 @@ function openSensorEventModal(ev) {
         ["PID", inner.pid != null ? String(inner.pid) : ""],
         ["Connection", dest],
         ["Signed by", inner.authenticode_publisher || ""],
-        ["SHA-256", inner.sha256 || inner.file_hash || ""],
+        ["SHA-256", inner.sha256 || inner.image_sha256 || inner.file_hash || ""],
     ].filter(([, value]) => value !== "" && value != null);
+}
+
+function fieldsHTML(fields) {
+    return `<dl class="sensor-event-fields">${fields.map(([label, value]) => `<dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd>`).join("")}</dl>`;
+}
+
+function openSensorEventModal(ev) {
+    const data = ev.data || {};
+    const inner = data.data || data;
+    const fields = sensorEventFields(ev);
 
     document.getElementById("sensor-event-modal-title").textContent =
         `${(ev.event_type || "event").toUpperCase()} · ${inner.process_name || inner.name || inner.file_name || "event"}`;

@@ -277,6 +277,11 @@ def admin_required(f):
     return decorated
 
 STAFF_ROLES = {"analyst", "senior_analyst", "manager", "admin"}
+ADMIN_ONLY_ACTIONS = {"allow_hash", "unallow_hash"}
+
+def is_sha256_text(value) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
 TENANT_ROLE = "user"
 
 def is_tenant() -> bool:
@@ -1461,8 +1466,17 @@ def dispatch_edr_agent_action(agent_id):
     if not action_type:
         return jsonify({"error": "action_type is required"}), 400
 
+    if action_type in ADMIN_ONLY_ACTIONS:
+        if get_jwt().get("role") != "admin":
+            return jsonify({"error": "Only an admin can change the allowlist"}), 403
+        if not is_sha256_text(action_params.get("sha256")):
+            return jsonify({"error": "sha256 must be 64 lowercase hex characters"}), 400
+
     if visible_agent(session, agent_id) is None:
         return jsonify({"error": "EDR agent not found"}), 404
+
+    if action_type in ADMIN_ONLY_ACTIONS:
+        app.logger.warning("ALLOWLIST: %s %s on agent %s by user %s (%s)", action_type, action_params.get("sha256"), agent_id, current_user_id(), action_params.get("program"))
     
     try:
         action_id = dispatch_action_to_agent(agent_id, action_type, action_params)
@@ -1489,6 +1503,7 @@ def get_edr_agent_actions(agent_id):
     return jsonify([{
         "id": str(action.id),
         "action_type": action.action_type,
+        "action_params": action.action_params,
         "status": action.status,
         "created_at": action.created_at.isoformat(),
         "sent_at": action.sent_at.isoformat() if action.sent_at else None,
@@ -2342,6 +2357,26 @@ def get_pending_reviews():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+def threat_event_details(session, agent_row_id, telemetry_event_id) -> dict:
+    """The computer and the EDR event behind a threat. All None for threats from uploaded logs."""
+    agent = session.get(Agent, agent_row_id) if agent_row_id else None
+    event = session.get(TelemetryEvent, telemetry_event_id) if telemetry_event_id else None
+    return {
+        "hostname": agent.hostname if agent else None,
+        "os_type": agent.os_type if agent else None,
+        "event": {
+            "id": str(event.id),
+            "event_type": event.event_type,
+            "event_subtype": event.event_subtype,
+            "timestamp": event.timestamp.isoformat() if event.timestamp else None,
+            "severity": event.severity,
+            "malware_confidence": event.malware_confidence,
+            "network_risk_score": event.network_risk_score,
+            "data": event.event_data,
+        } if event else None,
+    }
+
+
 @app.route("/api/reviews/<int:threat_id>", methods=["GET"])
 @staff_required
 def get_review_context(threat_id):
@@ -2355,6 +2390,9 @@ def get_review_context(threat_id):
                 ThreatClassification.risk_score,
                 ThreatClassification.mitre_tactic,
                 ThreatClassification.ensemble_confidence,
+                ThreatClassification.agent_id,
+                ThreatClassification.telemetry_event_id,
+                ThreatClassification.timestamp,
                 Asset.name.label("asset_name"),
                 Asset.type.label("asset_type"),
                 Vulnerability.name.label("vulnerability_name"),
@@ -2388,8 +2426,65 @@ def get_review_context(threat_id):
                     if row.asset_name is None and row.vulnerability_name is None
                     else "log_ingestion"
                 ),
+                "timestamp": row.timestamp.isoformat() if row.timestamp else None,
+                **threat_event_details(session, row.agent_id, row.telemetry_event_id),
             }
         )
+    finally:
+        session.close()
+
+
+@app.route("/api/threats/<int:threat_id>/details")
+@login_required
+def threat_details(threat_id):
+    """Everything about one threat, for the details window in Recent Threat Activity."""
+    session = get_session()
+    try:
+        row = (
+            session.query(
+                ThreatClassification,
+                Analyst.name.label("reviewer_name"),
+                Asset.name.label("asset_name"),
+                Asset.type.label("asset_type"),
+                Vulnerability.name.label("vulnerability_name"),
+                Vulnerability.description.label("vulnerability_description"),
+            )
+            .outerjoin(Asset, ThreatClassification.asset_id == Asset.id)
+            .outerjoin(Vulnerability, ThreatClassification.vulnerability_id == Vulnerability.id)
+            .outerjoin(Analyst, ThreatClassification.reviewed_by_id == Analyst.id)
+            .filter(ThreatClassification.id == threat_id)
+            .first()
+        )
+        if not row:
+            return jsonify({"error": "Threat not found"}), 404
+        tc = row[0]
+
+        # Testers only see threats from their own computers, the same rule as /api/threats/recent.
+        if is_tenant() and tc.agent_id not in {a.id for a in scoped_agents(session).all()}:
+            return jsonify({"error": "Threat not found"}), 404
+
+        return jsonify({
+            "id": tc.id,
+            "threat_type": tc.threat_type,
+            "severity": tc.severity,
+            "risk_score": round(tc.risk_score or 0, 2),
+            "exploitability_score": round(tc.exploitability_score or 0, 2),
+            "impact_score": round(tc.impact_score or 0, 2),
+            "mitre_tactic": tc.mitre_tactic,
+            "confidence": tc.ensemble_confidence,
+            "runner_up": tc.classification_runner_up,
+            "runner_up_confidence": tc.runner_up_confidence,
+            "reviewed_by_name": row.reviewer_name,
+            "reviewed_at": tc.reviewed_at.isoformat() if tc.reviewed_at else None,
+            "analyst_notes": tc.analyst_notes,
+            "timestamp": tc.timestamp.isoformat() if tc.timestamp else None,
+            "asset_name": row.asset_name,
+            "asset_type": row.asset_type,
+            "vulnerability_name": row.vulnerability_name,
+            "vulnerability_description": row.vulnerability_description,
+            "origin": "edr_telemetry" if row.asset_name is None and row.vulnerability_name is None else "log_ingestion",
+            **threat_event_details(session, tc.agent_id, tc.telemetry_event_id),
+        })
     finally:
         session.close()
 

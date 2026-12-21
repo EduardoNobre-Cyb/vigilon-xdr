@@ -69,6 +69,50 @@ function confidenceLevel(score) {
 let currentPage = 1;
 const pageSize = 20;
 
+// Recent Threat Activity: click a threat (not its Review button) to see everything about it.
+async function openThreatDetails(threatId) {
+  const title = document.getElementById("sensor-event-modal-title");
+  const body = document.getElementById("sensor-event-modal-body");
+  title.textContent = "Threat details";
+  body.innerHTML = '<p class="no-data">Loading…</p>';
+  document.getElementById("sensor-event-modal").classList.add("open");
+  try {
+    const res = await authFetch(`/api/threats/${threatId}/details`);
+    if (!res.ok) throw new Error(res.status === 404 ? "not found" : `error ${res.status}`);
+    const t = await res.json();
+    title.textContent = `${t.threat_type || "Threat"} · ${t.severity || ""}`;
+    const pct = (v) => (v != null ? `${Math.round(v * 100)}%` : "");
+    const threatFields = [
+      ["Detected", t.timestamp ? new Date(t.timestamp).toLocaleString("en-GB") : ""],
+      ["Computer", t.hostname ? `${t.hostname}${t.os_type ? ` (${t.os_type})` : ""}` : ""],
+      ["Severity", t.severity || ""],
+      ["Risk", `${t.risk_score}/10 (exploitability ${t.exploitability_score}, impact ${t.impact_score})`],
+      ["Confidence", pct(t.confidence)],
+      ["Second guess", t.runner_up ? `${t.runner_up} ${pct(t.runner_up_confidence)}` : ""],
+      ["MITRE tactic", t.mitre_tactic || ""],
+      ["Asset", t.asset_name ? `${t.asset_name}${t.asset_type ? ` (${t.asset_type})` : ""}` : ""],
+      ["Vulnerability", t.vulnerability_name || ""],
+      ["Description", t.vulnerability_description || ""],
+      ["Reviewed by", t.reviewed_by_name ? `${t.reviewed_by_name}${t.reviewed_at ? `, ${new Date(t.reviewed_at).toLocaleString("en-GB")}` : ""}` : ""],
+      ["Analyst notes", t.analyst_notes || ""],
+      ["Source", t.origin === "edr_telemetry" ? "EDR sensor" : "Uploaded logs"],
+    ].filter(([, value]) => value);
+    body.innerHTML = fieldsHTML(threatFields) + (t.event ? `
+      <div class="sensor-event-raw-label">What the sensor saw</div>
+      ${fieldsHTML(sensorEventFields(t.event))}
+      <div class="sensor-event-raw-label">Raw event</div>
+      <pre class="sensor-event-raw">${escapeHTML(JSON.stringify(t.event, null, 2))}</pre>` : "");
+  } catch (err) {
+    body.innerHTML = `<p class="no-data">Couldn't load this threat (${escapeHTML(err.message)}).</p>`;
+  }
+}
+
+document.getElementById("threat-list")?.addEventListener("click", (e) => {
+  if (e.target.closest("button, a")) return;          // the Review button keeps its own job
+  const row = e.target.closest("[data-threat-id]");
+  if (row) openThreatDetails(row.dataset.threatId);
+});
+
 // Fetch recent threats for main dashboard
 function loadRecentThreats(page = 1) {
   currentPage = page;
@@ -108,7 +152,7 @@ function loadRecentThreats(page = 1) {
           }
 
           list.innerHTML += `
-            <div class="threat-item">
+            <div class="threat-item" data-threat-id="${threat.id}" title="Click for details">
               <div class="threat-header">
                 <span class="threat-type">${threat.threat_type}</span>
               </div>

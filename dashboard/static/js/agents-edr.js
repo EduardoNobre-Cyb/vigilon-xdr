@@ -923,11 +923,18 @@ async function setTelemetryCategory(category) {
   }
 }
 
+function formatEventTime(timestamp) {
+  const when = new Date(timestamp);
+  const time = when.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  if (when.toDateString() === new Date().toDateString()) return time;
+  return `${when.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })} ${time}`;
+}
+
 function renderTelemetryPickerCard(agent, event, eventIndex, isSelected = false) {
   const payload = event.data || {};
   const title = [event.event_type, event.event_subtype].filter(Boolean).join(" / ") || "Telemetry Event";
   const detail = payload.process_name || payload.name || payload.file_path || payload.remote_ip || payload.destination_ip || payload.ip || "No key details";
-  const time = event.timestamp ? new Date(event.timestamp).toLocaleTimeString() : "-";
+  const time = event.timestamp ? formatEventTime(event.timestamp) : "-";
   const severity = event.severity || "info";
   const confidence = event.malware_confidence ?? event.network_risk_score ?? payload.confidence ?? payload.malware_confidence ?? payload.ml_score;
   const confidenceLabel = confidence !== undefined && confidence !== null ? `${Math.round(Number(confidence) * 100)}%` : "n/a";
@@ -947,6 +954,12 @@ function renderTelemetryPickerCard(agent, event, eventIndex, isSelected = false)
       </div>
     </button>
   `;
+}
+
+// The SHA-256 the sensor sent with this event: image_sha256 for memory alerts, file_hash ("sha256:...") for files.
+function eventSha256(payload) {
+  const value = String(payload.image_sha256 || payload.file_hash || "").replace(/^sha256:/, "").toLowerCase();
+  return /^[0-9a-f]{64}$/.test(value) ? value : "";
 }
 
 function getTelemetryActionOptions(event) {
@@ -969,6 +982,33 @@ function getTelemetryActionOptions(event) {
       params: { file_path: payload.file_path },
       hint: `Move ${payload.file_path} to quarantine`,
     });
+    actions.push({
+      label: "Delete File",
+      actionType: "delete_file",
+      params: { file_path: payload.file_path },
+      hint: `Permanently delete ${payload.file_path}`,
+      confirm: `Permanently delete ${payload.file_path}?\n\nThis can't be undone. Quarantine is the safer choice if you aren't sure.`,
+    });
+  }
+
+  // Allowlist by hash: admin only, Windows only (the allowlist lives in the Windows registry).
+  const sha256 = eventSha256(payload);
+  const agent = edrActionsState.agents.find((item) => item.agent_id === edrActionsState.selectedAgentId);
+  if (sha256 && agent && agent.os_type === "windows" && localStorage.getItem("user_role") === "admin") {
+    const program = payload.process_name || payload.file_name || payload.image_path || payload.file_path || "this program";
+    actions.push({
+      label: "Allow this program",
+      actionType: "allow_hash",
+      params: { sha256, program },
+      hint: `Never alert on this exact ${program} on ${agent.hostname}`,
+      confirm: `Allowlist ${program} on ${agent.hostname}?\n\nSHA-256: ${sha256}\nCheck it first: https://www.virustotal.com/gui/file/${sha256}\n\nThis exact file won't alert on that computer again. If it changes (an update), it alerts again.`,
+    });
+    actions.push({
+      label: "Remove from allowlist",
+      actionType: "unallow_hash",
+      params: { sha256, program },
+      hint: `Alert on ${program} on ${agent.hostname} again`,
+    });
   }
 
   return actions;
@@ -983,6 +1023,9 @@ function renderTelemetryDetailPanel(event, agentId, eventIndex = 0) {
       return true;
     }
     if (payload.file_path && actionParams.file_path && String(actionParams.file_path) === String(payload.file_path)) {
+      return true;
+    }
+    if (actionParams.sha256 && actionParams.sha256 === eventSha256(payload)) {
       return true;
     }
     return false;
@@ -1047,6 +1090,7 @@ async function dispatchTelemetryAction(agentId, eventIndex, actionIndex) {
     showEDRMessage("Selected action is no longer available.", "error");
     return;
   }
+  if (selectedAction.confirm && !confirm(selectedAction.confirm)) return;
 
   try {
     const response = await authFetch(`/api/edr-agents/${agentId}/actions`, {
