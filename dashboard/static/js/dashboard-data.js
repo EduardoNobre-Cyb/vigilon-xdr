@@ -454,6 +454,8 @@ function showPage(pageId, navEl) {
   if (navEl) {
     document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
     navEl.classList.add('active');
+    // Browser tab title follows the open page, using the menu item's own name.
+    document.title = `Vigilon XDR · ${navEl.textContent.trim()}`;
     // On phones the nav is a sideways-scrolling tab bar: bring the chosen tab into view.
     navEl.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
   }
